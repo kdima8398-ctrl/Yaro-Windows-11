@@ -30,16 +30,27 @@ if ($Setup) {
   Set-YaroMachinePerformance
   $currentSid = ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
   Remove-YaroCoreAI $currentSid
+  Uninstall-YaroOneDrive
 }
 
 Remove-YaroOneDriveStartup 'HKCU'
-Uninstall-YaroOneDrive
 
 "== Leftover apps of the current user"
-$apps = 'Microsoft.GamingApp', 'Microsoft.GamingServices', 'Microsoft.XboxApp', 'Microsoft.Xbox.TCUI',
-        'Microsoft.XboxIdentityProvider', 'Microsoft.XboxGamingOverlay', 'Microsoft.XboxSpeechToTextOverlay',
-        'Microsoft.Windows.DevHome', 'MicrosoftWindows.CrossDevice', 'Microsoft.Edge.GameAssist', 'AppUp.IntelGraphicsControlPanel',
-        'Microsoft.Copilot', 'Microsoft.BingSearch', 'MicrosoftWindows.Client.WebExperience', 'Microsoft.OutlookForWindows'
+$apps = @(
+  'Microsoft.GamingApp', 'Microsoft.GamingServices', 'Microsoft.XboxApp', 'Microsoft.Xbox.TCUI',
+  'Microsoft.XboxIdentityProvider', 'Microsoft.XboxGamingOverlay', 'Microsoft.XboxSpeechToTextOverlay',
+  'Microsoft.BingSearch', 'Microsoft.Copilot', 'Microsoft.Windows.Ai.Copilot.Provider',
+  'Microsoft.WidgetsPlatformRuntime', 'MicrosoftWindows.Client.WebExperience',
+  'Microsoft.WindowsMaps', 'Microsoft.MicrosoftStickyNotes', 'MicrosoftCorporationII.MicrosoftFamily',
+  'Microsoft.ZuneVideo', 'Microsoft.WindowsCamera', 'Microsoft.ApplicationCompatibilityEnhancements',
+  'Microsoft.WindowsAlarms', 'Microsoft.Getstarted', 'Microsoft.YourPhone', 'MSTeams', 'MicrosoftTeams',
+  'Clipchamp.Clipchamp', 'Microsoft.PowerAutomateDesktop', 'Microsoft.Windows.DevHome',
+  'Microsoft.WindowsFeedbackHub', 'Microsoft.MicrosoftSolitaireCollection', 'Microsoft.BingNews',
+  'Microsoft.BingWeather', 'MicrosoftWindows.CrossDevice', 'Microsoft.Edge.GameAssist',
+  'AppUp.IntelGraphicsControlPanel', 'Microsoft.549981C3F5F10', 'Microsoft.MicrosoftOfficeHub',
+  'Microsoft.OutlookForWindows', 'Microsoft.Todos', 'Microsoft.People', 'Microsoft.GetHelp',
+  'Microsoft.WindowsSoundRecorder', 'MicrosoftCorporationII.QuickAssist'
+)
 if ($RemoveIntelApp) { $apps += 'AppUp.IntelGraphicsExperience' }
 $installedApps = $null
 try { $installedApps = @(Get-AppxPackage -ErrorAction Stop | Where-Object { $_.Name -in $apps }) }
@@ -65,6 +76,14 @@ if (-not $SetWallpaper) {
   try { & $Sw -Once:$Setup } catch { Write-YaroFailure "wallpaper: $($_.Exception.Message)" }
 } else {
   Write-YaroFailure 'wallpaper script or image not found'
+}
+
+if (-not $Setup -and (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
+  Stop-Process -Name 'explorer' -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 600
+  if (-not (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
+    Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe')
+  }
 }
 
 "Yaro FirstLogon.ps1 finished $(Get-Date)"

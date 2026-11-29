@@ -16,8 +16,8 @@ try {
     $stateKey = 'HKEY_CURRENT_USER\Software\Yaro'
     try {
       $mutex = [System.Threading.Mutex]::new($false, 'Local\Yaro.SetupWallpaper')
-      try { $locked = $mutex.WaitOne(5000) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
-      if ($locked -and [Microsoft.Win32.Registry]::GetValue($stateKey, 'AppliedSetupWallpaper', $null) -eq $p) {
+      try { $locked = $mutex.WaitOne(15000) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
+      if ([Microsoft.Win32.Registry]::GetValue($stateKey, 'AppliedSetupWallpaper', $null) -eq $p) {
         "  wallpaper already applied during setup"
         return
       }

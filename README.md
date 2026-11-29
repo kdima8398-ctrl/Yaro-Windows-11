@@ -42,7 +42,7 @@ Setup takes around 10–15 minutes and is completely automated.
 
 ### Step 1. Download official Windows 11 ISO
 1. Go to Microsoft's official download page: [microsoft.com/software-download/windows11](https://www.microsoft.com/software-download/windows11).
-2. Under **"Download Windows 11 Disk Image (ISO) for x64 devices"**, select your edition and language (**English (United States)** or your preferred language).
+2. Under **"Download Windows 11 Disk Image (ISO) for x64 devices"**, select your edition and **English (United States)** — `autounattend.xml` uses `en-US` for Setup UI (`UILanguage`). *(If you build from another single-language ISO such as `ru-RU`, change `en-US` in `autounattend.xml` under `Microsoft-Windows-International-Core-WinPE` and `Microsoft-Windows-International-Core` to match your ISO, or Setup will fail with a language error.)*
 3. Download the official `.iso` file.
 
 ### Step 2. Flash USB drive using Rufus
@@ -63,9 +63,9 @@ Setup takes around 10–15 minutes and is completely automated.
 3. *(Optional)* Open `autounattend.xml` in Notepad if you wish to adjust your time zone (default: `FLE Standard Time`), local username (default: `User`), or toggle specific tweaks (`Yaro options` block).
 
 ### Step 4. (Optional, Recommended) Disable Defender BEFORE setup
-If you want Microsoft Defender permanently disabled without any background services or CPU load:
+If you want Microsoft Defender permanently disabled without any background services or CPU load (`Specialize.ps1` only sets Defender policies, because Tamper Protection / PPL protect live services on an already booted OS):
 1. Run **`Yaro-Remove-Defender-WIM.cmd`** as Administrator.
-2. The script will automatically locate a writable `sources\install.wim` on your USB stick (skipping read-only mounted ISO drives), pick **Windows 11 Pro** (the edition `autounattend.xml` installs), and disable Defender services, kernel drivers, and `TamperProtection` directly in the offline image.
+2. The script will automatically locate a writable `sources\install.wim` on your USB stick (skipping read-only mounted ISO drives), pick **Windows 11 Pro** (the edition `autounattend.xml` installs), and disable Defender services, kernel drivers, and `TamperProtection` directly in the offline image (`CurrentControlSet` is auto-detected from `Select\Current`).
 3. See [Complete Windows Defender Removal Guide](#complete-windows-defender-removal-guide) below.
 
 ### Step 5. Boot from USB and install
@@ -94,7 +94,7 @@ If you want Microsoft Defender permanently disabled without any background servi
        ```cmd
        winget install 9MZ95KL8MR0L --accept-package-agreements --accept-source-agreements
        ```
-4. **Review logs:** check `%SystemRoot%\Setup\Scripts\Yaro\` for full installation transcripts.
+4. **Review logs:** check `%SystemRoot%\Setup\Scripts\Yaro\` (clean install: `Specialize.log` and `FirstLogon.log`) or `%LOCALAPPDATA%\Yaro\FirstLogon.log` (when using `Yaro-Apply.cmd`) for full transcripts.
 5. **Activation:** open *Settings → System → Activation* and activate your Windows 11 Pro edition with your digital license or product key.
 6. ***(Optional)* Fast DNS + DoH:** run **`Yaro-DNS.cmd`** to benchmark your router/ISP DNS against major public resolvers, see the fastest server for your connection, and apply IPv4 + IPv6 + encrypted *DoH (On automatic)* **only** if you confirm (`Y`). *(Yaro leaves your DNS unchanged by default; you stay in control.)*
 
@@ -163,7 +163,7 @@ If you have already installed Windows and wish to disable Defender without reins
 3. **Manually toggle OFF two switches:**
    * *Real-time protection*;
    * *Tamper Protection*.
-4. Return to the command prompt and press any key: the script will immediately apply policies, stop background Defender services, and clean up startup tasks. It then checks which services Windows actually allowed it to disable: if Tamper Protection is still on, you see **"PARTIALLY DONE"** with the list of services.
+4. Return to the command prompt and press any key: the script immediately applies policies, unlocks `SYSTEM`-protected service ACLs (`wscsvc` / `SecurityHealthService`), stops/disables Defender services, disables Defender's 4 scheduled tasks (`Scheduled Scan`, `Cache Maintenance`, `Cleanup`, `Verification`), and removes `SecurityHealth` from startup. It then checks which services Windows actually allowed it to disable: if Tamper Protection is still on, you see **"PARTIALLY DONE"** with the exact list of failed items.
 5. Restart your computer.
 
 ---
@@ -185,24 +185,24 @@ To customize behavior, edit the variables in the `Yaro options` block inside `au
 
 | Option | Default | Description |
 |---|:---:|---|
-| `$DisableDefender` | `$true` | Disables Microsoft Defender (including `MDCoreSvc`, `webthreatdef*`, `wscsvc`, and `Sense.Client`), hides its tray icon, removes `SecurityHealth` from startup and disables Defender's scheduled tasks. |
-| `$DisableSmartScreen` | `$true` | Disables SmartScreen checks for downloaded files and untrusted executables. |
+| `$DisableDefender` | `$true` | Disables Microsoft Defender policies (`MDCoreSvc`, `webthreatdef*`, `wscsvc`, `SecurityHealthService`, and `Sense.Client`), hides its tray icon, removes `SecurityHealth` from startup, and disables Defender's 4 scheduled tasks *(unlocking `wscsvc`/`SecurityHealthService` ACLs on live OS; use Step 4 WIM or `Remove-Defender-Live.cmd` for full service/driver removal)*. |
+| `$DisableSmartScreen` | `$true` | Disables SmartScreen checks (`AppHost`, downloaded file zone checks / `Attachments`, Edge SmartScreen) and Smart App Control (`VerifiedAndReputablePolicyState = 0`). |
 | `$SilentUAC` | `$true` | Elevates administrative programs without dimming the screen or prompting confirmation. |
-| `$PauseUpdates` | `$true` | Stops automatic update downloads and pauses updates until year 2077 (Ghost Pause), keeping Microsoft Store and `winget` working. |
-| `$DisablePrinting` | `$true` | Disables the Print Spooler service and `PrintWorkflowUserSvc` (useful if you do not own a printer). |
+| `$PauseUpdates` | `$true` | Stops automatic update downloads and pauses updates until year 2077 (Ghost Pause), disables update-orchestrator/WaaSMedic tasks, sets `UsoSvc` / `wuqisvc` appropriately, and keeps Microsoft Store and `winget` working. |
+| `$DisablePrinting` | `$true` | Disables `Spooler`, `PrintNotify`, `PrintWorkflowUserSvc`, and print cleanup scheduled tasks (useful if you do not own a printer). |
 | `$DisableBtHandsFree` | `$true` | **Bluetooth Audio Protection:** disables Hands-Free telephony mode. In games with voice chat (CS2, Discord, Grounded), wireless earbuds (AirPods) stay in pristine Hi-Fi Stereo (48 kHz) rather than telephone mono. |
-| `$DisableVPN` | `$true` | Disables legacy dial-up and built-in VPN services (RasMan/RasAuto). |
-| `$DisableWindowsAI` | `$true` | Removes Copilot / `CoreAI`, disables the `Recall` optional feature, turns off AI features in Notepad, and disables cloud AI tools in Paint (`Cocreator`, `Image Creator`, `Generative Fill`). |
-| `$DebloatEdge` | `$true` | Disables Edge sidebar, Copilot/Bing integrations, Shopping Assistant, Rewards, recommendations, startup boost, and telemetry via policies. |
-| `$RemoveOneDrive` | `$true` | Uninstalls OneDrive via `OneDriveSetup.exe /uninstall` and disables `OneSyncSvc` (in addition to blocking sync policies). |
+| `$DisableVPN` | `$true` | Disables legacy dial-up and built-in VPN services (`RasMan`, `RasAuto`, `SstpSvc`). |
+| `$DisableWindowsAI` | `$true` | Removes Copilot / `CoreAI` / 26H2 `WindowsAI` packages & `WSAIFabricSvc`, disables `Recall`, turns off AI features in Notepad/Paint/Edge (`Copilot*`, `ComposeInline`, `GenAILocalFoundationalModelSettings`), and disables `WindowsAI` / `UsageAndQualityInsights` tasks. |
+| `$DebloatEdge` | `$true` | Disables Edge sidebar, Copilot/Bing integrations, Shopping Assistant, Rewards, recommendations, Game Assist, crypto wallet, Follow/Workspaces, built-in DNS client, startup boost, `edgeupdate`/`edgeupdatem` services/tasks, and telemetry via policies. |
+| `$RemoveOneDrive` | `$true` | Uninstalls OneDrive (`OneDriveSetup.exe`), blocks sync policies, disables `OneSyncSvc` and `CloudBackupRestoreSvc`, sets `CldFlt` to Manual, and disables `CloudRestore` / `AppListBackup` / OneDrive update tasks. |
 | `$EnablePhotoViewer` | `$true` | Registers classic fast Windows Photo Viewer file associations (`.jpg`, `.png`, `.bmp`, `.gif`, `.ico`, etc.). |
 | `$DisableBgApps` | `$true` | Prevents Microsoft Store UWP apps from running in the background (`AppPrivacy\LetAppsRunInBackground = 2` system-wide and `GlobalUserDisabled = 1` per-user). |
 | `$PreferIPv4` | `$true` | Prefers IPv4 over IPv6 (`DisabledComponents = 32`) without breaking IPv6 for WSL2 or games. |
-| `$DisableSearchIndex` | `$true` | Disables the `WSearch` indexing service (set to `$false` if you rely on built-in Windows search rather than tools like Everything). |
+| `$DisableSearchIndex` | `$true` | Disables the `WSearch` indexing service and `IndexerAutomaticMaintenance` task (set to `$false` if you rely on built-in Windows search rather than tools like Everything). |
 | `$DisableHibernation` | `$false` | Fully disables hibernation (`powercfg /h off`) to save SSD space on desktops. *Fast Startup (`HiberbootEnabled = 0`) is always disabled.* |
-| `$RemoveIntelApp` | `$false` | Removes `AppUp.IntelGraphicsExperience` (Intel Graphics Command Center) and disables `igccservice`. *The `igfxCUIService` of the old Intel HD Graphics Control Panel (an app Yaro removes) is always set to Manual.* |
-| `$ArgonPerformance` | `$true` | High-performance tuning: *Ultimate Performance* power scheme with a 5% minimum CPU state (the CPU cools down at idle and keeps turbo headroom), Game Mode on, `SystemResponsiveness = 10` (the lowest value Windows accepts: it treats 0 as 10), `MMCSS\Tasks\Games` priority (`GPU Priority = 8`, `Priority = 6`, High scheduling & SFIO), `Win32PrioritySeparation = 0x26`, no 8.3 short names. Power throttling of background apps stays with Windows: it never slows the active game, leaves it more thermal headroom and moves background work to E-cores on 12th–14th gen Intel. Laptop battery drains faster. |
-| `$ForceMSI` | `$false` | Forces MSI (Message Signaled Interrupts) mode for GPU, NVMe, and network adapters to minimize DPC latency. |
+| `$RemoveIntelApp` | `$false` | Removes `AppUp.IntelGraphicsExperience` (Intel Graphics Command Center) and disables `igccservice`. *The legacy `igfxCUIService2.0.0.0` (Intel HD Graphics Control Panel, whose UWP app Yaro removes) is always set to Manual.* |
+| `$ArgonPerformance` | `$true` | High-performance tuning: *Ultimate Performance* power scheme with a 5% minimum CPU state, `PERFEPP` 25/50 (AC/DC), `ASPM = 0` on AC, `DISKIDLE = 0` & USB selective suspend/LPM OFF on AC *(or `Balanced` + Best Performance on AC when `$false`, falling back cleanly to `Balanced` without enabling Ultimate Performance)*; Game Mode on, HAGS (`HwSchMode = 2`), Windowed Games + VRR optimizations, `SystemResponsiveness = 10`, `MMCSS\Tasks\Games` priority (`GPU Priority = 8`, `Priority = 6`), `Win32PrioritySeparation = 0x26`, no 8.3 short names. |
+| `$ForceMSI` | `$false` | Forces MSI (Message Signaled Interrupts) mode for GPU, NVMe, USB host controllers, HD Audio (`HDAudBus`), and network adapters to minimize DPC latency. |
 | `$SetWallpaper` | `$true` *(USB setup)* / `$false` *(`Yaro-Apply`)* | Sets the signature minimalist Yaro wallpaper. Enabled during clean USB installation (`autounattend.xml`), disabled by default in `Yaro-Apply.cmd` (`scripts/YaroCommon.ps1`) so your existing wallpaper is preserved. |
 
 ---
@@ -210,17 +210,17 @@ To customize behavior, edit the variables in the `Yaro options` block inside `au
 ## Detailed Optimizations Breakdown
 
 ### Removed Bloatware, AI & Telemetry
-* Strips all non-essential UWP packages: Clipchamp, Microsoft News, Weather, Feedback Hub, DevHome, Bing Search, Copilot / `CoreAI`, Edge GameAssist, Cortana, Solitaire, Office Hub, People, new Outlook, and consumer promo content.
-* Prevents `UScheduler_Oobe` from silently reinstalling Outlook and Dev Home when connected to the internet, clears Start pins on clean installs, and suppresses Microsoft Account promotional prompts.
+* Strips 40+ non-essential UWP packages (`Specialize.ps1` and `FirstLogon.ps1`): Clipchamp, Microsoft News, Weather, Feedback Hub, DevHome, Bing Search, Copilot / `CoreAI`, Edge GameAssist, Cortana, Solitaire, Office Hub, People, CrossDevice / `CrossDeviceResume`, new Outlook, and consumer promo content, plus unnecessary FODs (QuickAssist, MathRecognizer, `Hello.Face*`, `OneCoreUAP.OneSync`, StepsRecorder, WordPad). Also enables `.NET Framework 3.5` (`NetFx3`) offline on clean setup when `sources\sxs` is present.
+* Prevents `UScheduler_Oobe` (`DevHomeUpdate`, `CrossDeviceUpdate`, `TFLUpdate`, `OutlookUpdate`) from silently reinstalling apps over the internet, clears Start pins on clean installs, and suppresses Microsoft Account promotional prompts.
 * Turns off the advertising ID for all users by policy (`AdvertisingInfo\DisabledByGroupPolicy`) and stops handing the Windows language list to websites and apps (`HttpAcceptLanguageOptOut`).
-* Disables user telemetry (`AdvertisingInfo`, `TIPC`, `TailoredExperiences`, `Start_TrackProgs`, `Siuf`), `whesvc`, `lfsvc` geolocation service, WER upload tasks (`QueueReporting`, keeping local dumps functional), and `Flighting` / `CEIP` / `Diagnosis` telemetry tasks.
-* Less background work: disables background Store auto-updates (`AutoDownload = 2`, Store & `winget` still work manually), disables LLMNR multicast (`EnableMulticast = 0`), sets `AppCaptureEnabled = 0` (prevents `ms-gamingoverlay` popups), disables the `Autochk\Proxy`, `Device Information` (device census), `SustainabilityTelemetry`, `PerformanceTrace` (feedback toasts), `AccountHealth` (account reminders) and `Power Efficiency Diagnostics` (periodic power analysis) tasks. Turns off Start recommendations and account notifications, sync-provider ads in Explorer, "Suggested" toasts, Settings notifications, typing insights, lock screen fun facts, cloud search and Click to Do.
+* Disables user telemetry (`AdvertisingInfo`, `TIPC`, `TailoredExperiences`, `Start_TrackProgs`, `Siuf`), `whesvc`, `lfsvc` geolocation service, `CrossDeviceResume`, WER upload tasks (`QueueReporting`, keeping local dumps functional), and `Flighting` / `CEIP` / `Diagnosis` / `DeviceDirectoryClient` / `input` sync telemetry tasks.
+* Less background work & network hardening: disables background Store auto-updates (`AutoDownload = 2`, Store & `winget` still work manually), disables LLMNR (`EnableMulticast = 0`), mDNS (`EnableMDNS = 0`), NetBIOS (`NetbiosOptions = 2` + `lmhosts = 4` + `EnableLMHOSTS = 0`), ICMP redirects (`EnableICMPRedirect = 0`), `ISATAP` / `6to4`, unused services (`TermService` / `fDenyTSConnections = 1`, `SharedAccess`, `XboxGipSvc`, `xboxgip`, `GameInputSvc`, `PushToInstall`), and sets Windows Hello / PIN (`PassportForWork\Enabled = 0`) and VBS / Memory Integrity (`DeviceGuard\EnableVirtualizationBasedSecurity = 0`, `HVCI\Enabled = 0`) OFF for lower overhead.
 
 ### System Responsiveness, Latency & Explorer UX
-* **SvcHost Grouping:** sets `SvcHostSplitThresholdInKB = 0xffffffff`, consolidating fragmented svchost processes down to ~55–60 (with `PushToInstall` disabled so triggers cannot stall `netsvcs`).
-* **`C:\Windows\Temp` permissions:** when a cleaner deletes and recreates the folder, its permissions break and installers fail at ~90% with errors **2503 / 2502**. Yaro checks them and restores the Windows defaults when needed.
-* **WinTrust Fix:** eliminates the notorious 2-minute freeze during driver/app installations by preventing CRL network timeouts (`State = 0x23C00` + `ChainEngine` 200/500ms).
-* **Explorer & UX:** `MenuShowDelay = 0` ms, instant startup app launch without the 10-second logon pause (`StartupDelayInMSec = 0`), `TaskbarEndTask`, classic Windows 10 context menu, Explorer opens to "This PC" (`LaunchTo = 1`), hides Home & Gallery, shows file extensions (`HideFileExt = 0`), disables Sticky Keys prompt (`506`), disables mouse acceleration (`MouseSpeed = 0`), disables `SysMain` (`Superfetch`), disables Fast Startup (`HiberbootEnabled = 0`), and enables verbose BSoD crash info.
+* **SvcHost Grouping & Memory Compression:** sets `SvcHostSplitThresholdInKB = 0xffffffff` to consolidate fragmented `svchost` processes down to ~55–60; keeps `SysMain` active solely for in-RAM **Memory Compression** (`Enable-MMAgent -MemoryCompression`, ~30 MB overhead, 0 MB until pressure) while disabling disk/RAM app preloading (`ApplicationLaunchPrefetching = False`, `ApplicationPreLaunch = False`, `EnableSuperfetch = 0`, `EnablePrefetcher = 0`).
+* **`C:\Windows\Temp` permissions & Reserved Storage:** checks/repairs broken `C:\Windows\Temp` permissions (prevents installer errors **2503 / 2502**), disables Windows Reserved Storage (`ShippedWithReserves = 0`), sets AutoRun disabled (`NoDriveTypeAutoRun = 255`), and enables Developer Mode (`AllowDevelopmentWithoutDevLicense = 1`).
+* **WinTrust Fix:** eliminates the 2-minute hang during driver/app installations (`State = 0x23C00` + `ChainEngine` `1000` / `1500` ms timeouts).
+* **Explorer & UX:** `MenuShowDelay = 0` ms, instant startup app launch (`StartupDelayInMSec = 0`), forced Dark Theme (`AppsUseLightTheme = 0`, `SystemUsesLightTheme = 0`), `TaskbarEndTask`, classic Windows 10 context menu, Explorer opens to "This PC" (`LaunchTo = 1`) with `FolderType = NotSpecified` (no sluggish media folder sniffing), hides Home & Gallery, shows file extensions (`HideFileExt = 0`), disables Sticky Keys prompt (`506`), disables mouse acceleration (`MouseSpeed = 0`), disables Fast Startup (`HiberbootEnabled = 0`), and enables verbose BSoD crash info.
 
 ---
 

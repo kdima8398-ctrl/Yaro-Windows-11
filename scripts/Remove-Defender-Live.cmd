@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions DisableDelayedExpansion
 title Yaro — Отключение Windows Defender на установленной системе
 
 net session >nul 2>&1
@@ -13,6 +13,9 @@ if %errorlevel% neq 0 (
     pause
     exit /b 1
 )
+
+set "YARO_PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "YARO_PS=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
 
 echo.
 echo ============================================================================
@@ -38,7 +41,7 @@ echo  нажмите любую клавишу для отключения сл�
 pause >nul
 
 echo.
-echo  [1/4] Применение политик отключения антивируса...
+echo  [1/5] Применение политик отключения антивируса...
 set "FAILS=0"
 call :setdw "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender" DisableAntiSpyware 1
 call :setdw "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender" DisableAntiVirus 1
@@ -50,8 +53,12 @@ call :setdw "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protect
 call :setdw "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Systray" HideSystray 1
 call :setdw "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Notifications" DisableNotifications 1
 
-echo  [2/4] Отключение системных служб и драйверов (включая MDCoreSvc и webthreatdef)...
+echo  [2/5] Снятие защиты ACL со служб Defender (wscsvc, SecurityHealthService)...
 set "SERVICES=WinDefend WdNisSvc Sense MDCoreSvc webthreatdefsvc webthreatdefusersvc wscsvc SecurityHealthService WdFilter WdBoot WdNisDrv"
+set "YARO_SERVICES=%SERVICES%"
+"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class P{[DllImport(\"advapi32.dll\")]public static extern bool OpenProcessToken(IntPtr h,uint a,out IntPtr t);[DllImport(\"advapi32.dll\",CharSet=CharSet.Unicode)]public static extern bool LookupPrivilegeValue(string s,string n,out L l);[DllImport(\"advapi32.dll\")]public static extern bool AdjustTokenPrivileges(IntPtr t,bool d,ref T tp,uint l,IntPtr p,IntPtr r);public struct L{public uint a;public int b;}public struct T{public uint c;public L l;public uint a;}public static void E(string n){IntPtr h;if(OpenProcessToken(System.Diagnostics.Process.GetCurrentProcess().Handle,0x28,out h)){T t=new T{c=1,a=2};if(LookupPrivilegeValue(null,n,out t.l))AdjustTokenPrivileges(h,false,ref t,0,IntPtr.Zero,IntPtr.Zero);}}}'; [P]::E('SeTakeOwnershipPrivilege'); [P]::E('SeRestorePrivilege'); $sid=[System.Security.Principal.SecurityIdentifier]'S-1-5-32-544'; $rule=New-Object System.Security.AccessControl.RegistryAccessRule($sid,[System.Security.AccessControl.RegistryRights]::FullControl,([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow); foreach($s in ($env:YARO_SERVICES -split '\s+'|?{$_})){$sub=\"SYSTEM\CurrentControlSet\Services\$s\"; try{$k1=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub,'ReadWriteSubTree','TakeOwnership'); if($k1){$o=$k1.GetAccessControl('Owner');$o.SetOwner($sid);$k1.SetAccessControl($o);$k1.Close()}; $k2=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub,'ReadWriteSubTree','ReadPermissions,ChangePermissions'); if($k2){$p=$k2.GetAccessControl('Access');$p.SetAccessRule($rule);$k2.SetAccessControl($p);$k2.Close()}}catch{}}" >nul 2>&1
+
+echo  [3/5] Отключение системных служб и драйверов (включая MDCoreSvc и webthreatdef)...
 for %%S in (%SERVICES%) do (
     reg query "HKLM\SYSTEM\CurrentControlSet\Services\%%S" >nul 2>&1 && (
         reg add "HKLM\SYSTEM\CurrentControlSet\Services\%%S" /v "Start" /t REG_DWORD /d 4 /f >nul 2>&1
@@ -60,41 +67,44 @@ for %%S in (%SERVICES%) do (
     )
 )
 reg query "HKLM\SYSTEM\CurrentControlSet\Services\webthreatdefusersvc" /v "UserServiceFlags" >nul 2>&1 && reg add "HKLM\SYSTEM\CurrentControlSet\Services\webthreatdefusersvc" /v "UserServiceFlags" /t REG_DWORD /d 0 /f >nul 2>&1
-powershell -NoProfile -Command "Get-Service 'webthreatdefusersvc*' -ErrorAction SilentlyContinue | Stop-Service -Force -ErrorAction SilentlyContinue" >nul 2>&1
+"%YARO_PS%" -NoProfile -Command "Get-Service 'webthreatdefusersvc*' -ErrorAction SilentlyContinue | Stop-Service -Force -ErrorAction SilentlyContinue" >nul 2>&1
 
-echo  [3/4] Удаление значка из автозагрузки...
+echo  [4/5] Удаление значка из автозагрузки и отключение задач Defender...
 reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "SecurityHealth" /f >nul 2>&1
+for %%T in ("Cache Maintenance" "Cleanup" "Scheduled Scan" "Verification") do (
+    schtasks /Change /TN "\Microsoft\Windows\Windows Defender\Windows Defender %%~T" /DISABLE >nul 2>&1
+)
 
-:: Проверка: что Windows действительно позволила изменить
-echo  [4/4] Проверка результата...
+echo  [5/5] Проверка результата...
 set "OFF=0"
 set "LEFT="
 for %%S in (%SERVICES%) do (
     reg query "HKLM\SYSTEM\CurrentControlSet\Services\%%S" >nul 2>&1
     if not errorlevel 1 (
-        reg query "HKLM\SYSTEM\CurrentControlSet\Services\%%S" /v Start 2>nul | find "0x4" >nul && (
+        reg query "HKLM\SYSTEM\CurrentControlSet\Services\%%S" /v Start 2>nul | findstr /r /c:"0x4$" >nul && (
             set /a OFF+=1
         ) || (
-            set "LEFT=!LEFT! %%S"
+            call set "LEFT=%%LEFT%% %%S"
         )
     )
 )
 
 echo.
 echo ============================================================================
-if not defined LEFT if "!FAILS!"=="0" (
-    echo   ГОТОВО. Отключено служб и драйверов Defender: !OFF!. Все политики записаны.
+if not defined LEFT if "%FAILS%"=="0" (
+    echo   ГОТОВО. Отключено служб и драйверов Defender: %OFF%. Все политики записаны.
     echo   Перезагрузите компьютер для окончательного применения изменений.
     echo ============================================================================
     echo.
     pause
     exit /b 0
 )
-echo   ГОТОВО ЧАСТИЧНО. Отключено служб и драйверов: !OFF!.
-if defined LEFT echo   Windows НЕ дала отключить:!LEFT!
-if not "!FAILS!"=="0" echo   Не записано политик: !FAILS! - см. строки [x] выше.
-echo   Обычно причина - включённая "Защита от подделки". Выключите её
-echo   в Безопасности Windows, перезагрузитесь и запустите скрипт снова.
+echo   ГОТОВО ЧАСТИЧНО. Отключено служб и драйверов: %OFF%.
+if defined LEFT echo   Windows НЕ дала отключить:%LEFT%
+if not "%FAILS%"=="0" echo   Не записано политик: %FAILS% - см. строки [x] выше.
+echo   Возможная причина - активная "Защита от подделки" (Tamper Protection) или системная блокировка ACL.
+echo   Проверьте Безопасность Windows, перезагрузитесь и запустите скрипт снова
+echo   (либо используйте офлайн-вариант Yaro-Remove-Defender-WIM.cmd).
 echo ============================================================================
 echo.
 pause

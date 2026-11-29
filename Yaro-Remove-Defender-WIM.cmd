@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions DisableDelayedExpansion
 title Yaro — Отключение Windows Defender в образе install.wim (Windows 11 Pro)
 
 :: Проверка прав Администратора
@@ -17,6 +17,8 @@ if %errorlevel% neq 0 (
 )
 
 set "YARO_SELF=%~f0"
+set "YARO_PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "YARO_PS=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
 set "SERVICES=WinDefend WdNisSvc Sense MDCoreSvc webthreatdefsvc webthreatdefusersvc wscsvc SecurityHealthService WdFilter WdBoot WdNisDrv"
 
 echo.
@@ -34,8 +36,7 @@ echo.
 
 :: 1. Поиск доступного для записи install.wim на флешках/дисках или запрос пути
 set "WIM_PATH="
-set "YARO_SCRIPT_DIR=%~dp0"
-for /f "usebackq tokens=1,* delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode FindWim"`) do (
+for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode FindWim"`) do (
     if "%%A"=="WIM" (
         set "WIM_PATH=%%B"
         echo  [+] Обнаружен доступный для записи образ: %%B
@@ -52,13 +53,14 @@ for /f "usebackq tokens=1,* delims=|" %%A in (`powershell -NoProfile -ExecutionP
 :ask_path
 echo.
 echo Введите полный путь к файлу install.wim (или букву диска флешки, например E:):
+set "USER_INPUT="
 set /p "USER_INPUT=> "
 if not defined USER_INPUT goto :ask_path
-set "USER_INPUT=!USER_INPUT:"=!"
-if "!USER_INPUT!"=="" goto :ask_path
+set "USER_INPUT=%USER_INPUT:"=%"
+if "%USER_INPUT%"=="" goto :ask_path
 
 set "YARO_INPUT=%USER_INPUT%"
-for /f "usebackq tokens=1,* delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode ResolveInput"`) do (
+for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode ResolveInput"`) do (
     if "%%A"=="WIM" (
         set "WIM_PATH=%%B"
         goto :found_wim
@@ -66,8 +68,10 @@ for /f "usebackq tokens=1,* delims=|" %%A in (`powershell -NoProfile -ExecutionP
     if "%%A"=="ESD" (
         echo.
         echo  [*] Обнаружен install.esd - сжатый образ: "%%B"
-        echo      Файлы ESD нельзя изменять напрямую. Экспортируйте его в WIM:
-        echo      dism /Export-Image /SourceImageFile:"%%B" /SourceIndex:1 /DestinationImageFile:"%%~dpBinstall.wim" /Compress:max
+        echo      Файлы ESD нельзя изменять напрямую. Узнайте индекс Windows 11 Pro:
+        echo      dism /Get-WimInfo /WimFile:"%%B"
+        echo      Затем экспортируйте нужный индекс Pro ^(часто это 6, не 1 Home^) в install.wim:
+        echo      dism /Export-Image /SourceImageFile:"%%B" /SourceIndex:6 /DestinationImageFile:"%%~dpBinstall.wim" /Compress:max
         echo.
         pause
         goto :ask_path
@@ -85,7 +89,7 @@ for /f "usebackq tokens=1,* delims=|" %%A in (`powershell -NoProfile -ExecutionP
         goto :ask_path
     )
 )
-echo  [ОШИБКА] Не удалось распознать путь: "!USER_INPUT!"
+echo  [ОШИБКА] Не удалось распознать путь: "%USER_INPUT%"
 goto :ask_path
 
 :found_wim
@@ -97,8 +101,20 @@ echo  "%WIM_PATH%"
 echo.
 echo  Поиск редакции Windows 11 Pro в образе...
 set "INDEX="
+set "WIM_ERR="
 set "YARO_WIM=%WIM_PATH%"
-for /f "usebackq delims=" %%I in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode GetProIndex"`) do set "INDEX=%%I"
+for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode GetProIndex"`) do (
+    if "%%A"=="IDX" set "INDEX=%%B"
+    if "%%A"=="ERR" set "WIM_ERR=%%B"
+)
+if defined WIM_ERR (
+    echo.
+    echo [ОШИБКА] Не удалось прочитать образ: %WIM_ERR%
+    echo          Проверьте целостность install.wim и права доступа.
+    echo.
+    pause
+    exit /b 1
+)
 if not defined INDEX (
     echo.
     echo [ОШИБКА] В образе нет редакции Windows 11 Pro ^(EditionId = Professional^). Образ НЕ изменён.
@@ -111,8 +127,9 @@ if not defined INDEX (
 echo.
 echo  Внимание: перед продолжением убедитесь, что образ не открыт в других программах.
 echo.
+set "CONFIRM="
 set /p "CONFIRM=Изменить редакцию Windows 11 Pro (индекс %INDEX%)? (Y/N): "
-if /i not "!CONFIRM!"=="Y" (
+if /i not "%CONFIRM%"=="Y" (
     echo Отменено пользователем.
     pause
     exit /b 0
@@ -154,11 +171,14 @@ if %errorlevel% neq 0 (
     goto :abort
 )
 
-:: 6. Разблокировка защищённых ключей SYSTEM (wscsvc, SecurityHealthService, Features) и отключение Defender
+:: 6. Определение активного ControlSet, разблокировка ACL SYSTEM и отключение Defender
 echo.
 echo [3/5] Снятие защиты ACL с системных ключей и отключение Defender...
+set "CONTROL_SET=ControlSet001"
+for /f "usebackq delims=" %%C in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$v=[Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\YARO_SYS\Select','Current',1); if($v){ 'ControlSet{0:D3}' -f [int]$v }else{ 'ControlSet001' }"`) do set "CONTROL_SET=%%C"
 set "YARO_SERVICES=%SERVICES%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode UnlockOffline"
+set "YARO_CS=%CONTROL_SET%"
+"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode UnlockOffline"
 if %errorlevel% neq 0 (
     echo  [!] Предупреждение: часть прав ACL не удалось обновить автоматически.
 )
@@ -166,17 +186,17 @@ if %errorlevel% neq 0 (
 set "FAILS=0"
 set "ABSENT="
 for %%S in (%SERVICES%) do (
-    reg query "HKLM\YARO_SYS\ControlSet001\Services\%%S" >nul 2>&1
+    reg query "HKLM\YARO_SYS\%CONTROL_SET%\Services\%%S" >nul 2>&1
     if errorlevel 1 (
-        set "ABSENT=!ABSENT! %%S"
+        call set "ABSENT=%%ABSENT%% %%S"
     ) else (
-        reg add "HKLM\YARO_SYS\ControlSet001\Services\%%S" /v "Start" /t REG_DWORD /d 4 /f >nul 2>&1 || (
+        reg add "HKLM\YARO_SYS\%CONTROL_SET%\Services\%%S" /v "Start" /t REG_DWORD /d 4 /f >nul 2>&1 || (
             echo    [x] Не записано: служба %%S, Start=4
             set /a FAILS+=1
         )
     )
 )
-reg query "HKLM\YARO_SYS\ControlSet001\Services\webthreatdefusersvc" /v "UserServiceFlags" >nul 2>&1 && call :setdw "HKLM\YARO_SYS\ControlSet001\Services\webthreatdefusersvc" UserServiceFlags 0
+reg query "HKLM\YARO_SYS\%CONTROL_SET%\Services\webthreatdefusersvc" /v "UserServiceFlags" >nul 2>&1 && call :setdw "HKLM\YARO_SYS\%CONTROL_SET%\Services\webthreatdefusersvc" UserServiceFlags 0
 
 :: Политики отключения антивируса и защиты реального времени
 call :setdw "HKLM\YARO_SOFT\Policies\Microsoft\Windows Defender" DisableAntiSpyware 1
@@ -206,17 +226,17 @@ echo  Проверка записанных значений...
 set "OFF=0"
 set "LEFT="
 for %%S in (%SERVICES%) do (
-    reg query "HKLM\YARO_SYS\ControlSet001\Services\%%S" >nul 2>&1
+    reg query "HKLM\YARO_SYS\%CONTROL_SET%\Services\%%S" >nul 2>&1
     if not errorlevel 1 (
-        reg query "HKLM\YARO_SYS\ControlSet001\Services\%%S" /v Start 2>nul | find "0x4" >nul && (
+        reg query "HKLM\YARO_SYS\%CONTROL_SET%\Services\%%S" /v Start 2>nul | findstr /r /c:"0x4$" >nul && (
             set /a OFF+=1
         ) || (
-            set "LEFT=!LEFT! %%S"
+            call set "LEFT=%%LEFT%% %%S"
         )
     )
 )
-reg query "HKLM\YARO_SOFT\Microsoft\Windows Defender\Features" /v TamperProtection 2>nul | find "0x0" >nul || (
-    set "LEFT=!LEFT! TamperProtection"
+reg query "HKLM\YARO_SOFT\Microsoft\Windows Defender\Features" /v TamperProtection 2>nul | findstr /r /c:"0x0$" >nul || (
+    call set "LEFT=%%LEFT%% TamperProtection"
 )
 
 :: 7. Выгрузка кустов. Если куст не выгружается, изменения нельзя сохранить безопасно.
@@ -237,8 +257,10 @@ echo [5/5] Сохранение изменений в install.wim...
 dism /Unmount-Wim /MountDir:"%MOUNT_DIR%" /Commit
 if %errorlevel% neq 0 (
     echo.
-    echo [ОШИБКА] Не удалось сохранить изменения в образ. Проверьте место на флешке
-    echo          и запустите скрипт снова.
+    echo [ОШИБКА] Не удалось сохранить изменения в образ. Откат монтирования...
+    dism /Unmount-Wim /MountDir:"%MOUNT_DIR%" /Discard >nul 2>&1
+    rd /s /q "%MOUNT_DIR%" >nul 2>&1
+    echo          Проверьте свободное место на диске и запустите скрипт снова.
     pause
     exit /b 1
 )
@@ -247,21 +269,21 @@ rd /s /q "%MOUNT_DIR%" >nul 2>&1
 :: 9. Честный итог
 echo.
 echo ============================================================================
-if not defined LEFT if "!FAILS!"=="0" (
-    echo   ГОТОВО! Windows 11 Pro, индекс %INDEX%: отключено служб и драйверов: !OFF!.
+if not defined LEFT if "%FAILS%"=="0" (
+    echo   ГОТОВО! Windows 11 Pro, индекс %INDEX%: отключено служб и драйверов: %OFF%.
     echo   TamperProtection = 0 и все политики Defender записаны без ошибок.
     echo   Образ можно использовать для чистой установки.
-    if defined ABSENT echo   В этой сборке Windows нет служб:!ABSENT!
+    if defined ABSENT echo   В этой сборке Windows нет служб:%ABSENT%
     echo ============================================================================
     echo.
     pause
     exit /b 0
 )
 echo   ГОТОВО С ПРЕДУПРЕЖДЕНИЯМИ. Windows 11 Pro, индекс %INDEX%.
-echo   Отключено служб и драйверов: !OFF!.
-if defined LEFT echo   НЕ отключены:!LEFT!
-if not "!FAILS!"=="0" echo   Не записано параметров: !FAILS! - см. строки [x] выше.
-if defined ABSENT echo   В этой сборке Windows нет служб:!ABSENT!
+echo   Отключено служб и драйверов: %OFF%.
+if defined LEFT echo   НЕ отключены:%LEFT%
+if not "%FAILS%"=="0" echo   Не записано параметров: %FAILS% - см. строки [x] выше.
+if defined ABSENT echo   В этой сборке Windows нет служб:%ABSENT%
 echo ============================================================================
 echo.
 pause
@@ -336,13 +358,6 @@ switch ($Mode) {
         $esdDrives += "${letter}:"
       }
     }
-    if ($env:YARO_SCRIPT_DIR) {
-      $localMaster = [IO.Path]::GetFullPath((Join-Path $env:YARO_SCRIPT_DIR '..\win save\Win11_MASTER_BACKUP_EDITABLE\install_master_pro.wim'))
-      if ((Test-WritableWimPath $localMaster) -eq 'OK') {
-        "WIM|$localMaster"
-        return
-      }
-    }
     foreach ($d in $esdDrives) { "ESD|$d" }
     return
   }
@@ -369,12 +384,16 @@ switch ($Mode) {
       foreach ($e in (Join-Path $raw 'sources\install.esd'), (Join-Path $raw 'install.esd')) {
         if (Test-Path -LiteralPath $e -PathType Leaf) { "ESD|$e"; return }
       }
+      foreach ($s in (Join-Path $raw 'sources\install.swm'), (Join-Path $raw 'install.swm')) {
+        if (Test-Path -LiteralPath $s -PathType Leaf) { "ERR|Разделённые образы .swm не поддерживаются; объедините их в install.wim."; return }
+      }
       "ERR|В папке `"$raw`" не найден файл install.wim."
       return
     }
 
     if (Test-Path -LiteralPath $raw -PathType Leaf) {
       if ($raw -like '*.esd') { "ESD|$raw"; return }
+      if ($raw -like '*.swm') { "ERR|Разделённые образы .swm не поддерживаются; объедините их в install.wim."; return }
       $st = Test-WritableWimPath $raw
       if ($st -eq 'READONLY') { "READONLY|$raw"; return }
       "WIM|$raw"
@@ -388,16 +407,21 @@ switch ($Mode) {
   'GetProIndex' {
     $p = $env:YARO_WIM
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return }
-    foreach ($i in Get-WindowsImage -ImagePath $p) {
-      $d = Get-WindowsImage -ImagePath $p -Index $i.ImageIndex
-      $ver = $null
-      try { $ver = [version]$d.Version } catch { }
-      $isWin11 = ($d.ImageName -like 'Windows 11*') -or ($ver -and $ver.Major -ge 10 -and $ver.Build -ge 22000)
-      if ($d.EditionId -eq 'Professional' -and $isWin11) {
-        [Console]::Error.WriteLine("  [+] $($d.ImageName) - index $($d.ImageIndex), version $($d.Version)")
-        $d.ImageIndex
-        break
+    try {
+      $imgs = @(Get-WindowsImage -ImagePath $p -ErrorAction Stop)
+      foreach ($i in $imgs) {
+        $d = Get-WindowsImage -ImagePath $p -Index $i.ImageIndex -ErrorAction Stop
+        $ver = $null
+        try { $ver = [version]$d.Version } catch { }
+        $isWin11 = ($d.ImageName -like 'Windows 11*') -or ($ver -and $ver.Major -ge 10 -and $ver.Build -ge 22000)
+        if ($d.EditionId -eq 'Professional' -and $isWin11) {
+          [Console]::Error.WriteLine("  [+] $($d.ImageName) - index $($d.ImageIndex), version $($d.Version)")
+          "IDX|$($d.ImageIndex)"
+          break
+        }
       }
+    } catch {
+      "ERR|$($_.Exception.Message)"
     }
     return
   }
@@ -456,12 +480,17 @@ public static class YaroWimPriv {
         $probe = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($SubPath, $false)
         if ($null -eq $probe) { return }
         $sd = $probe.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+        $hasAllow = $false
+        $hasDeny = $false
         foreach ($r in $sd.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
-          if ($r.IdentityReference -eq $adminSid -and $r.AccessControlType -eq $allow -and (($r.RegistryRights -band $full) -eq $full)) {
-            $needsGrant = $false
-            break
+          if ($r.IdentityReference -ne $adminSid) { continue }
+          if ($r.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Deny) {
+            $hasDeny = $true
+          } elseif ($r.AccessControlType -eq $allow -and (($r.RegistryRights -band $full) -eq $full)) {
+            $hasAllow = $true
           }
         }
+        if ($hasAllow -and -not $hasDeny) { $needsGrant = $false }
       } catch [System.Security.SecurityException] {
         $needsGrant = $true
       } finally {
@@ -499,9 +528,10 @@ public static class YaroWimPriv {
       }
     }
 
+    $cs = if ($env:YARO_CS) { $env:YARO_CS } else { 'ControlSet001' }
     $svcs = @($env:YARO_SERVICES -split '\s+' | Where-Object { $_ })
     foreach ($s in $svcs) {
-      Unlock-YaroKey "YARO_SYS\ControlSet001\Services\$s"
+      Unlock-YaroKey "YARO_SYS\$cs\Services\$s"
     }
     foreach ($softPath in @(
       'YARO_SOFT\Microsoft\Windows Defender',

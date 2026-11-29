@@ -42,7 +42,7 @@ Yaro превращает чистую установку **официально
 
 ### Шаг 1. Скачайте официальный ISO-образ Windows 11
 1. Перейдите на официальный сайт: [microsoft.com/software-download/windows11](https://www.microsoft.com/software-download/windows11).
-2. В разделе **«Загрузка образа диска Windows 11 (ISO) для устройств x64»** выберите нужную версию и язык (рекомендуется **English (United States)** либо **Русский**).
+2. В разделе **«Загрузка образа диска Windows 11 (ISO) для устройств x64»** выберите нужную редакцию и язык **English (United States)** — файл `autounattend.xml` настроен на язык интерфейса `en-US` (`UILanguage`). *(Если вы используете одноязычный русский образ `ru-RU`, замените `en-US` в `autounattend.xml` в секциях `Microsoft-Windows-International-Core-WinPE` и `Microsoft-Windows-International-Core`, иначе установщик выдаст ошибку языка.)*
 3. Скачайте файл `.iso` на компьютер.
 
 ### Шаг 2. Запишите установочную флешку через Rufus
@@ -59,13 +59,13 @@ Yaro превращает чистую установку **официально
 ### Шаг 3. Скопируйте файл ответов Yaro на флешку
 1. Скачайте файл **`autounattend.xml`** из этого репозитория.
 2. Скопируйте его в **самый корень вашей флешки** (рядом с папками `boot`, `efi`, `sources`).
-   *(Путь должен быть именно `E:autounattend.xml`, а не в подпапке).*
+   *(Путь должен быть именно `E:\autounattend.xml`, а не в подпапке).*
 3. *(По желанию)* Откройте `autounattend.xml` в Блокноте, если хотите изменить часовой пояс (по умолчанию `FLE Standard Time`), имя пользователя (по умолчанию `User`) или отключить определенные твики (блок `Yaro options`).
 
 ### Шаг 4. (Опционально, но рекомендуется) Отключите Defender ДО установки
-Если вы хотите, чтобы антивирус Microsoft Defender гарантированно никогда не запускался и не грузил систему:
+Если вы хотите, чтобы антивирус Microsoft Defender гарантированно никогда не запускался и не грузил систему (`Specialize.ps1` выставляет только политики Defender, так как на живой ОС службы защищены Tamper Protection / PPL):
 1. Запустите скрипт **`Yaro-Remove-Defender-WIM.cmd`** от имени Администратора.
-2. Скрипт автоматически найдёт доступный для записи `sources\install.wim` на подключённой флешке (пропуская виртуальные ISO-приводы), выберет редакцию **Windows 11 Pro** (её ставит `autounattend.xml`) и отключит службы, драйверы ядра и `TamperProtection` прямо в реестре образа.
+2. Скрипт сам найдёт доступный для записи `sources\install.wim` на флешке (пропуская виртуальные ISO-приводы), выберет редакцию **Windows 11 Pro** (её ставит `autounattend.xml`) и отключит службы, драйверы ядра и `TamperProtection` прямо в реестре образа (номер `ControlSet` определяется автоматически через `Select\Current`).
 3. Подробный разбор смотрите в разделе [Полное отключение Defender](#полное-отключение-windows-defender-гайд).
 
 ### Шаг 5. Загрузитесь с флешки и запустите установку
@@ -94,7 +94,7 @@ Yaro превращает чистую установку **официально
        ```cmd
        winget install 9MZ95KL8MR0L --accept-package-agreements --accept-source-agreements
        ```
-4. **Проверьте логи:** в папке `%SystemRoot%\Setup\Scripts\Yaro\` находятся подробные журналы установки.
+4. **Проверьте логи:** в папке `%SystemRoot%\Setup\Scripts\Yaro\` находятся журналы чистой установки (`Specialize.log` и `FirstLogon.log`), а при запуске `Yaro-Apply.cmd` — также `%LOCALAPPDATA%\Yaro\FirstLogon.log`.
 5. **Активация:** откройте *Параметры → Система → Активация* и введите свой лицензионный ключ Windows 11 Pro.
 6. ***(По желанию)* Быстрый DNS + DoH:** запустите **`Yaro-DNS.cmd`** — скрипт проверит реальную задержку до вашего текущего DNS-сервера (роутера/DHCP) и публичных серверов, покажет самый быстрый и установит его (IPv4 + IPv6 + шифрование *DoH On automatic*) **только** если вы подтвердите выбор (`Y` / `Да`). *(По умолчанию Yaro ваш DNS не трогает — решение полностью за вами.)*
 
@@ -163,7 +163,7 @@ Yaro превращает чистую установку **официально
 3. **Вручную переведите в положение «ВЫКЛ» два тумблера:**
    * *Защита в режиме реального времени (Real-time protection)*;
    * *Защита от подделки (Tamper Protection)*.
-4. Вернитесь в окно консоли и нажмите любую клавишу: скрипт отключит политики, остановит службы Defender и удалит значок из автозагрузки. Затем он проверит, какие службы Windows действительно позволила отключить: если «Защита от подделки» ещё включена, вы увидите **«ГОТОВО ЧАСТИЧНО»** со списком служб.
+4. Вернитесь в окно консоли и нажмите любую клавишу: скрипт применит политики, снимет защиту ACL `SYSTEM` со служб `wscsvc` и `SecurityHealthService`, остановит/отключит службы Defender, отключит 4 задачи Defender в Планировщике (`Scheduled Scan`, `Cache Maintenance`, `Cleanup`, `Verification`) и уберёт значок из автозагрузки. Затем он проверит, что Windows действительно дала отключить: если «Защита от подделки» всё ещё включена, вы увидите **«ГОТОВО ЧАСТИЧНО»** со списком проблемных пунктов.
 5. Перезагрузите компьютер.
 
 ---
@@ -185,24 +185,24 @@ Yaro превращает чистую установку **официально
 
 | Переключатель | По умолчанию | Описание |
 |---|:---:|---|
-| `$DisableDefender` | `$true` | Отключает Microsoft Defender (включая `MDCoreSvc`, `webthreatdef*`, `wscsvc` и `Sense.Client`), скрывает значок из трея, убирает `SecurityHealth` из автозагрузки и отключает задачи планировщика Defender. |
-| `$DisableSmartScreen` | `$true` | Отключает фильтр SmartScreen при запуске скачанных файлов и программ. |
+| `$DisableDefender` | `$true` | Отключает политики Microsoft Defender (`MDCoreSvc`, `webthreatdef*`, `wscsvc`, `SecurityHealthService` и `Sense.Client`), скрывает значок из трея, убирает `SecurityHealth` из автозагрузки и отключает 4 задачи Defender *(на живой ОС снимает ACL-защиту с `wscsvc`/`SecurityHealthService`; для полного отключения служб и драйверов используйте Шаг 4 WIM или `Remove-Defender-Live.cmd`)*. |
+| `$DisableSmartScreen` | `$true` | Отключает фильтр SmartScreen (`AppHost`, проверку зоны загруженных файлов / `Attachments`, SmartScreen в Edge) и Smart App Control (`VerifiedAndReputablePolicyState = 0`). |
 | `$SilentUAC` | `$true` | Программы запускаются с правами администратора без затемнения экрана и всплывающего окна подтверждения. |
-| `$PauseUpdates` | `$true` | Отключает автоматическое обновление и замораживает обновления до 2077 года (Ghost Pause), сохраняя работу Store и `winget`. |
-| `$DisablePrinting` | `$true` | Отключает службу диспетчера печати и `PrintWorkflowUserSvc` (если у вас нет принтера). |
+| `$PauseUpdates` | `$true` | Отключает автоматическое обновление и замораживает обновления до 2077 года (Ghost Pause), отключает задачи UpdateOrchestrator/WaaSMedic, переводит `UsoSvc` / `wuqisvc` и сохраняет работу Store и `winget`. |
+| `$DisablePrinting` | `$true` | Отключает `Spooler`, `PrintNotify`, `PrintWorkflowUserSvc` и задачи очистки очереди печати (если у вас нет принтера). |
 | `$DisableBtHandsFree` | `$true` | **Защита звука Bluetooth:** отключает режим гарнитуры Hands-Free. В играх со звуковым чатом (CS2, Discord, Grounded) звук в AirPods/наушниках остаётся кристально чистым Hi-Fi Stereo (48 кГц). |
-| `$DisableVPN` | `$true` | Отключает встроенные устаревшие службы VPN (RasMan/RasAuto). |
-| `$DisableWindowsAI` | `$true` | Удаляет Copilot / `CoreAI`, отключает компонент `Recall`, ИИ-функции в Блокноте и облачные ИИ-инструменты в Paint (`Cocreator`, `Image Creator`, `Generative Fill`). |
-| `$DebloatEdge` | `$true` | Отключает боковую панель Copilot/Bing, Shopping Assistant, Rewards, рекомендации, автозапуск и телеметрию Edge через политики. |
-| `$RemoveOneDrive` | `$true` | Удаляет OneDrive через `OneDriveSetup.exe /uninstall` и отключает `OneSyncSvc` (дополнительно к блокировке синхронизации). |
+| `$DisableVPN` | `$true` | Отключает встроенные устаревшие службы VPN (`RasMan`, `RasAuto`, `SstpSvc`). |
+| `$DisableWindowsAI` | `$true` | Удаляет Copilot / `CoreAI` / 26H2 `WindowsAI` и службу `WSAIFabricSvc`, отключает `Recall`, ИИ-функции в Блокноте/Paint/Edge (`Copilot*`, `ComposeInline`, `GenAILocalFoundationalModelSettings`) и задачи `WindowsAI` / `UsageAndQualityInsights`. |
+| `$DebloatEdge` | `$true` | Отключает боковую панель Copilot/Bing, Shopping Assistant, Rewards, рекомендации, Game Assist, криптокошелёк, Follow/Workspaces, встроенный DNS-клиент, автозапуск, службы/задачи `edgeupdate`/`edgeupdatem` и телеметрию Edge через политики. |
+| `$RemoveOneDrive` | `$true` | Удаляет OneDrive через `OneDriveSetup.exe`, блокирует политики синхронизации, отключает `OneSyncSvc` и `CloudBackupRestoreSvc`, переводит `CldFlt` в Manual и отключает задачи `CloudRestore` / `AppListBackup` / автообновление OneDrive. |
 | `$EnablePhotoViewer` | `$true` | Регистрирует классический быстрый «Просмотр фотографий Windows» для `.jpg`, `.png`, `.bmp`, `.gif`, `.ico` и др. |
 | `$DisableBgApps` | `$true` | Запрещает UWP-приложениям из Microsoft Store работать в фоне (`AppPrivacy\LetAppsRunInBackground = 2` на уровне ПК и `GlobalUserDisabled = 1` для пользователя). |
 | `$PreferIPv4` | `$true` | Задаёт приоритет IPv4 над IPv6 (`DisabledComponents = 32`), не отключая IPv6 полностью (безопасно для WSL2 и игр). |
-| `$DisableSearchIndex` | `$true` | Отключает службу индексирования `WSearch` (поставьте `$false`, если пользуетесь встроенным поиском Windows вместо Everything). |
+| `$DisableSearchIndex` | `$true` | Отключает службу индексирования `WSearch` и задачу `IndexerAutomaticMaintenance` (поставьте `$false`, если пользуетесь встроенным поиском Windows вместо Everything). |
 | `$DisableHibernation` | `$false` | Полностью отключает гибернацию (`powercfg /h off`) для экономии места на десктопах. *Быстрый запуск (`HiberbootEnabled = 0`) отключается всегда.* |
-| `$RemoveIntelApp` | `$false` | Удаляет `AppUp.IntelGraphicsExperience` (Intel Graphics Command Center) и службу `igccservice`. *Служба `igfxCUIService` старой панели Intel HD Graphics (её приложение Yaro удаляет) переводится в «Вручную» всегда.* |
-| `$ArgonPerformance` | `$true` | Комплекс твиков производительности: план *Ultimate Performance* с минимальной частотой CPU 5% (в простое процессор остывает и копит запас для турбобуста), включённый игровой режим (Game Mode), `SystemResponsiveness = 10` (минимум, который принимает Windows: значение 0 она считает за 10), приоритеты `MMCSS\Tasks\Games` (`GPU Priority = 8`, `Priority = 6`, High scheduling и SFIO), `Win32PrioritySeparation = 0x26`, без коротких имён 8.3. Ограничение мощности фоновых приложений (power throttling) остаётся за Windows: оно никогда не тормозит активную игру, зато оставляет ей больше запаса по нагреву, а на Intel 12–14 поколения уводит фон на E-ядра. На ноутбуках батарея разряжается быстрее. |
-| `$ForceMSI` | `$false` | Перевод видеокарты, накопителя NVMe и сетевых карт в режим прерываний MSI (Message Signaled Interrupts) для снижения DPC-задержек. |
+| `$RemoveIntelApp` | `$false` | Удаляет `AppUp.IntelGraphicsExperience` (Intel Graphics Command Center) и службу `igccservice`. *Служба `igfxCUIService2.0.0.0` старой панели Intel HD Graphics (её приложение Yaro удаляет) переводится в «Вручную» всегда.* |
+| `$ArgonPerformance` | `$true` | Комплекс твиков производительности: план *Ultimate Performance* с минимальной частотой CPU 5%, `PERFEPP` 25/50 (AC/DC), `ASPM = 0` от сети, `DISKIDLE = 0` и отключение энергосбережения/LPM USB от сети *(при `$false` используется `Balanced` + «Максимальная производительность» от сети с чистым откатом на `Balanced` без включения Ultimate Performance)*; Game Mode, HAGS (`HwSchMode = 2`), Windowed Games + VRR, `SystemResponsiveness = 10`, `MMCSS\Tasks\Games` (`GPU Priority = 8`, `Priority = 6`), `Win32PrioritySeparation = 0x26`, без коротких имён 8.3. |
+| `$ForceMSI` | `$false` | Переводит видеокарту, накопителя NVMe, USB-контроллеры, HD Audio (`HDAudBus`) и сетевые карты в режим прерываний MSI (Message Signaled Interrupts) для снижения DPC-задержек. |
 | `$SetWallpaper` | `$true` *(установка)* / `$false` *(`Yaro-Apply`)* | Автоматическая установка фирменных минималистичных обоев Yaro. При чистой установке с флешки включено (`$true`); в `Yaro-Apply.cmd` отключено (`$false`), чтобы не перезаписывать текущие обои пользователя. |
 
 ---
@@ -210,17 +210,17 @@ Yaro превращает чистую установку **официально
 ## Что именно меняет и оптимизирует Yaro
 
 ### Удаляемый софт, ИИ и мусор
-* Полностью вырезаются рекламные и партнерские приложения: Clipchamp, Microsoft News, Weather, Feedback Hub, DevHome, Bing Search, Copilot / `CoreAI`, Edge GameAssist, Cortana, Solitaire, Office Hub, People, новый Outlook и потребительские промо-пакеты.
-* Блокируется скрытый самовозврат `Outlook` и `DevHome` планировщиком `UScheduler_Oobe` после выхода в сеть, очищаются закрепления меню Пуск при чистой установке и скрываются рекламные баннеры аккаунта Microsoft.
+* Полностью вырезаются 40+ рекламных и партнёрских пакетов (`Specialize.ps1` и `FirstLogon.ps1`): Clipchamp, Microsoft News, Weather, Feedback Hub, DevHome, Bing Search, Copilot / `CoreAI`, Edge GameAssist, Cortana, Solitaire, Office Hub, People, CrossDevice / `CrossDeviceResume`, новый Outlook и потребительские промо-пакеты, а также лишние FOD (QuickAssist, MathRecognizer, `Hello.Face*`, `OneCoreUAP.OneSync`, StepsRecorder, WordPad). Дополнительно офлайн включает `.NET Framework 3.5` (`NetFx3`) при наличии `sources\sxs`.
+* Блокируется скрытый самовозврат приложений планировщиком `UScheduler_Oobe` (`DevHomeUpdate`, `CrossDeviceUpdate`, `TFLUpdate`, `OutlookUpdate`) после выхода в сеть, очищаются закрепления меню Пуск при чистой установке и скрываются рекламные баннеры аккаунта Microsoft.
 * Рекламный идентификатор отключён политикой для всех пользователей (`AdvertisingInfo\DisabledByGroupPolicy`), а сайты и приложения не получают список языков Windows (`HttpAcceptLanguageOptOut`).
-* Отключены сбор телеметрии (в т.ч. `AdvertisingInfo`, `TIPC`, `TailoredExperiences`, `Start_TrackProgs`, `Siuf`), служба `whesvc`, геолокация `lfsvc`, отправка отчётов WER (`QueueReporting`, при этом локальные дампы сохраняются) и задачи телеметрии `Flighting` / `CEIP` / `Diagnosis`.
-* Меньше фоновой работы: отключены фоновые автообновления Microsoft Store (`AutoDownload = 2`, сам Store и `winget` работают вручную), широковещательный протокол LLMNR (`EnableMulticast = 0`), фоновый захват игр (`AppCaptureEnabled = 0`, убирает ошибку `ms-gamingoverlay`), задачи `Autochk\Proxy`, `Device Information` (перепись устройства), `SustainabilityTelemetry`, `PerformanceTrace` (всплывающие опросы), `AccountHealth` (напоминания аккаунта) и `Power Efficiency Diagnostics` (периодический анализ энергопотребления). Убраны рекомендации и уведомления аккаунта в «Пуске», реклама поставщиков синхронизации в Проводнике, уведомления «Рекомендуемое» и уведомления в «Параметрах», статистика набора текста, факты на экране блокировки, облачный поиск и Click to Do.
+* Отключены сбор телеметрии (в т.ч. `AdvertisingInfo`, `TIPC`, `TailoredExperiences`, `Start_TrackProgs`, `Siuf`), служба `whesvc`, геолокация `lfsvc`, `CrossDeviceResume`, отправка отчётов WER (`QueueReporting`, локальные дампы сохраняются) и задачи телеметрии `Flighting` / `CEIP` / `Diagnosis` / `DeviceDirectoryClient` / `input`.
+* Меньше фоновой работы и сетевой шум: отключены фоновые автообновления Microsoft Store (`AutoDownload = 2`, вручную Store и `winget` работают), LLMNR (`EnableMulticast = 0`), mDNS (`EnableMDNS = 0`), NetBIOS (`NetbiosOptions = 2` + `lmhosts = 4` + `EnableLMHOSTS = 0`), ICMP Redirect (`EnableICMPRedirect = 0`), `ISATAP` / `6to4`, ненужные службы (`TermService` / `fDenyTSConnections = 1`, `SharedAccess`, `XboxGipSvc`, `xboxgip`, `GameInputSvc`, `PushToInstall`), а также Windows Hello / PIN (`PassportForWork\Enabled = 0`) и VBS / Целостность памяти (`DeviceGuard\EnableVirtualizationBasedSecurity = 0`, `HVCI\Enabled = 0`) для снижения накладных расходов.
 
 ### Скорость, отклик и интерфейс
-* **SvcHost Grouping:** порог разделения процессов увеличен (`SvcHostSplitThresholdInKB = 0xffffffff`), что сокращает число системных процессов до ~55–60 (при этом `PushToInstall` отключена, чтобы её триггеры не блокировали `netsvcs`).
-* **Права `C:\Windows\Temp`:** если «чистилка» удалила и пересоздала папку, у неё ломаются права и установщики падают на 90% с ошибками **2503 / 2502**. Yaro проверяет права и при необходимости возвращает стандартные права Windows.
-* **WinTrust Fix:** исправлена 2-минутная задержка при установке драйверов и программ из-за таймаутов проверки сертификатов (`State = 0x23C00` + `ChainEngine` 200/500 мс).
-* **Проводник и комфорт:** `MenuShowDelay = 0` мс, мгновенный старт автозагрузки без 10-секундной паузы (`StartupDelayInMSec = 0`), кнопка «Завершить задачу» на панели задач (`TaskbarEndTask`), классическое контекстное меню Windows 10, открытие на «Этот компьютер» (`LaunchTo = 1`), скрыты «Главная» и «Галерея», всегда видны расширения файлов (`HideFileExt = 0`), отключено залипание клавиш (`StickyKeys = 506`), отключена акселерация мыши (`MouseSpeed = 0`), отключён `SysMain` (`Superfetch`), отключён Быстрый запуск (`HiberbootEnabled = 0`) и включён подробный BSoD.
+* **SvcHost Grouping и сжатие памяти:** порог разделения процессов увеличен (`SvcHostSplitThresholdInKB = 0xffffffff`), что сокращает число системных процессов до ~55–60; `SysMain` остаётся активной исключительно для **Memory Compression** (`Enable-MMAgent -MemoryCompression`, ~30 МБ ОЗУ и 0 МБ у сжатия до реальной нехватки памяти), тогда как предзагрузка приложений с диска в память полностью отключена (`ApplicationLaunchPrefetching = False`, `ApplicationPreLaunch = False`, `EnableSuperfetch = 0`, `EnablePrefetcher = 0`).
+* **Права `C:\Windows\Temp` и Reserved Storage:** проверяет и чинит права `C:\Windows\Temp` (защита от ошибок установщиков **2503 / 2502**), отключает резервируемое хранилище (`ShippedWithReserves = 0`), блокирует AutoRun (`NoDriveTypeAutoRun = 255`) и включает режим разработчика (`AllowDevelopmentWithoutDevLicense = 1`).
+* **WinTrust Fix:** исправлена 2-минутная задержка при установке драйверов и программ из-за таймаутов проверки сертификатов (`State = 0x23C00` + `ChainEngine` `1000` / `1500` мс).
+* **Проводник и комфорт:** `MenuShowDelay = 0` мс, мгновенный старт автозагрузки без 10-секундной паузы (`StartupDelayInMSec = 0`), принудительная тёмная тема (`AppsUseLightTheme = 0`, `SystemUsesLightTheme = 0`), кнопка «Завершить задачу» на панели задач (`TaskbarEndTask`), классическое контекстное меню Windows 10, открытие на «Этот компьютер» (`LaunchTo = 1`) с `FolderType = NotSpecified` (без медленного анализа мультимедиа в папках), скрыты «Главная» и «Галерея», всегда видны расширения файлов (`HideFileExt = 0`), отключено залипание клавиш (`StickyKeys = 506`), отключена акселерация мыши (`MouseSpeed = 0`), отключён Быстрый запуск (`HiberbootEnabled = 0`) и включён подробный BSoD.
 
 ---
 

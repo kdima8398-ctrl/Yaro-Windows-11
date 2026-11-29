@@ -128,8 +128,10 @@ function Get-AdapterSnapshot([string]$GuidLower, [string]$Alias, [int]$IfIndex) 
     }
   }
 
+  $v6KeyPath = "SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\$GuidLower"
   return [pscustomobject]@{
     IfIndex    = $IfIndex
+    Alias      = $Alias
     GuidLower  = $GuidLower
     IPv4Static = $v4Static
     IPv6Static = $v6Static
@@ -147,11 +149,13 @@ function Restore-AdapterSnapshot($Snap, [bool]$IPv6Bound) {
     if ($Snap.IPv6Static.Count -gt 0) {
       Set-DnsClientServerAddress -InterfaceIndex $Snap.IfIndex -ServerAddresses $Snap.IPv6Static -ErrorAction SilentlyContinue
     } else {
-      $v6Key = "HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\$($Snap.GuidLower)"
       try {
         $reg = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\$($Snap.GuidLower)", $true)
         if ($reg) { $reg.DeleteValue('NameServer', $false); $reg.Close() }
       } catch { }
+      if ($Snap.Alias) {
+        & netsh.exe interface ipv6 set dnsservers "name=$($Snap.Alias)" source=dhcp *> $null
+      }
     }
   }
 
@@ -264,7 +268,7 @@ function Measure-DnsUdpLatency {
   param(
     [string]$ServerIp,
     [string[]]$Domains,
-    [int]$TimeoutMs = 1000
+    [int]$TimeoutMs = 600
   )
   if ([string]::IsNullOrWhiteSpace($ServerIp)) { return $null }
   try {
@@ -296,6 +300,7 @@ function Measure-DnsUdpLatency {
 
     $qid = [uint16]0x2001
     foreach ($d in $Domains) {
+      if ($consecutiveTimeouts -ge 1 -and $times.Count -eq 0) { break }
       if ($consecutiveTimeouts -ge 2) { break }
       $id = [uint16]$qid; $qid++
       $pkt = New-DnsQueryBytes $d $id
@@ -388,13 +393,15 @@ function Test-DoHHttpQuery {
   $queryUrl = "$Url${sep}dns=$b64"
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ("yaro_doh_{0}.bin" -f [Guid]::NewGuid().ToString('N'))
   try {
-    $code = & $curl -sS -m 3 --resolve "${hostName}:443:${ServerIp}" -H 'Accept: application/dns-message' -o $tmp -w '%{http_code}' $queryUrl 2>$null
+    $code = & $curl --http2 -sS -m 3 --resolve "${hostName}:443:${ServerIp}" -H 'Accept: application/dns-message' -o $tmp -w '%{http_code}' $queryUrl 2>$null
     if ($code -eq '200' -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {
       $resp = [IO.File]::ReadAllBytes($tmp)
       return ($resp.Length -ge 12 -and $resp[0] -eq 0x42 -and $resp[1] -eq 0x42 -and (($resp[3] -band 0x0F) -eq 0))
     }
-    # Built-in Windows curl lacks HTTP/2 support; Quad9 DoH explicitly answers HTTP 505 to HTTP/1.1.
-    if ($Http2Only -and $code -eq '505') { return $true }
+    if ($Http2Only -and $code -eq '505') {
+      # Older Windows curl without HTTP/2 support triggers HTTP 505 from Quad9; TLS cert check already verified host identity.
+      return $true
+    }
     return $false
   } catch {
     return $false
@@ -443,14 +450,21 @@ function Apply-DnsSelection {
     $match = Get-NetAdapter -ErrorAction Stop | Where-Object { ([string]$_.InterfaceGuid).ToLowerInvariant() -eq $normGuid } | Select-Object -First 1
     if (-not $match) { throw "Адаптер $TargetGuidLower не найден." }
     $v6Bind = Get-NetAdapterBinding -InterfaceAlias $match.Name -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue
+    $prof = Get-NetConnectionProfile -InterfaceIndex $match.ifIndex -ErrorAction SilentlyContinue | Select-Object -First 1
+    $hasGw4 = [bool](Get-NetRoute -InterfaceIndex $match.ifIndex -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Select-Object -First 1)
+    $hasGw6 = [bool](Get-NetRoute -InterfaceIndex $match.ifIndex -AddressFamily IPv6 -DestinationPrefix '::/0' -ErrorAction SilentlyContinue | Select-Object -First 1)
     $adapter = [pscustomobject]@{
-      Name      = $match.Name
-      IfIndex   = $match.ifIndex
-      GuidLower = $normGuid
-      IPv6Bound = [bool]($v6Bind -and $v6Bind.Enabled)
+      Name       = $match.Name
+      IfIndex    = $match.ifIndex
+      GuidLower  = $normGuid
+      IPv6Bound  = [bool]($v6Bind -and $v6Bind.Enabled)
+      HasIPv4Net = ($hasGw4 -or ($prof -and $prof.IPv4Connectivity -eq 'Internet'))
+      HasIPv6Net = ($hasGw6 -and $prof -and $prof.IPv6Connectivity -eq 'Internet')
     }
   } else {
     $adapter = Get-ActiveInternetAdapter
+    $hasGw4 = [bool](Get-NetRoute -InterfaceIndex $adapter.IfIndex -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Select-Object -First 1)
+    $adapter | Add-Member -NotePropertyName HasIPv4Net -NotePropertyValue ($hasGw4 -or $adapter.IPv4Dns.Count -gt 0) -Force
   }
 
   $base = Get-DohRegistryBase $adapter.GuidLower
@@ -458,6 +472,9 @@ function Apply-DnsSelection {
   if ($SelectionId -eq 'dhcp') {
     Write-Host "  Сброс DNS на автоматическое получение (DHCP) для '$($adapter.Name)'..." -ForegroundColor Cyan
     Set-DnsClientServerAddress -InterfaceIndex $adapter.IfIndex -ResetServerAddresses -ErrorAction Stop
+    if ($adapter.IPv6Bound) {
+      & netsh.exe interface ipv6 set dnsservers "name=$($adapter.Name)" source=dhcp *> $null
+    }
     if (Test-Path -LiteralPath $base) {
       Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -476,26 +493,31 @@ function Apply-DnsSelection {
   $snapshot = Get-AdapterSnapshot -GuidLower $adapter.GuidLower -Alias $adapter.Name -IfIndex $adapter.IfIndex
 
   try {
-    # 1. Verify direct-IP DoH TLS + HTTP before applying changes
-    $tlsOk = Test-DoHEndpoint -ServerIp $provider.IPv4[0] -Url $provider.DoH
-    $httpOk = Test-DoHHttpQuery -ServerIp $provider.IPv4[0] -Url $provider.DoH -Http2Only $provider.Http2Only
+    # 1. Verify direct-IP DoH TLS + HTTP before applying changes (support IPv6-only routes cleanly)
+    $useV6Test = (-not $adapter.HasIPv4Net) -and $adapter.HasIPv6Net -and ($provider.IPv6.Count -gt 0)
+    $probeIp = if ($useV6Test) { $provider.IPv6[0] } else { $provider.IPv4[0] }
+    $tlsOk = Test-DoHEndpoint -ServerIp $probeIp -Url $provider.DoH
+    $httpOk = Test-DoHHttpQuery -ServerIp $probeIp -Url $provider.DoH -Http2Only $provider.Http2Only
     if (-not $tlsOk -or -not $httpOk) {
-      throw "Сервер $($provider.IPv4[0]) не прошёл прямую проверку HTTPS/TLS для DoH ($($provider.DoH))."
+      throw "Сервер $probeIp не прошёл прямую проверку HTTPS/TLS для DoH ($($provider.DoH))."
     }
 
-    # 2. Register DoH template globally for custom providers if Windows does not know the IP yet
+    # 2. Register or update DoH template globally
+    $applyV6 = ($adapter.IPv6Bound -and $adapter.HasIPv6Net)
     $allIps = @($provider.IPv4)
-    if ($adapter.IPv6Bound) { $allIps += $provider.IPv6 }
+    if ($applyV6) { $allIps += $provider.IPv6 }
     foreach ($ip in $allIps) {
       $existing = Get-DnsClientDohServerAddress -ServerAddress $ip -ErrorAction SilentlyContinue
       if (-not $existing) {
         Add-DnsClientDohServerAddress -ServerAddress $ip -DohTemplate $provider.DoH -AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction Stop | Out-Null
+      } elseif ($existing.DohTemplate -ne $provider.DoH) {
+        Set-DnsClientDohServerAddress -ServerAddress $ip -DohTemplate $provider.DoH -AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction SilentlyContinue | Out-Null
       }
     }
 
-    # 3. Apply IPv4 + IPv6 DNS server addresses
+    # 3. Apply IPv4 + IPv6 (when active IPv6 connectivity exists) DNS server addresses
     Set-DnsClientServerAddress -InterfaceIndex $adapter.IfIndex -ServerAddresses $provider.IPv4 -ErrorAction Stop
-    if ($adapter.IPv6Bound) {
+    if ($applyV6) {
       Set-DnsClientServerAddress -InterfaceIndex $adapter.IfIndex -ServerAddresses $provider.IPv6 -ErrorAction Stop
     }
 
@@ -511,7 +533,7 @@ function Apply-DnsSelection {
       [Microsoft.Win32.Registry]::SetValue($regKey, 'DohTemplate', $provider.DoH, [Microsoft.Win32.RegistryValueKind]::String)
       [Microsoft.Win32.Registry]::SetValue($regKey, 'DohFlags', [int64]17, [Microsoft.Win32.RegistryValueKind]::QWord)
     }
-    if ($adapter.IPv6Bound) {
+    if ($applyV6) {
       foreach ($ip in $provider.IPv6) {
         $regKey = "HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Dnscache\InterfaceSpecificParameters\$($adapter.GuidLower)\DohInterfaceSettings\Doh6\$ip"
         [Microsoft.Win32.Registry]::SetValue($regKey, 'DohTemplate', $provider.DoH, [Microsoft.Win32.RegistryValueKind]::String)
@@ -530,14 +552,15 @@ function Apply-DnsSelection {
     if ($missingDoh.Count -gt 0) {
       throw "Не удалось подтвердить DoH для адресов: $($missingDoh -join ', ')"
     }
-    $resolved = Resolve-DnsName -Name 'example.com' -Type A -ErrorAction Stop
+    $qType = if ($useV6Test) { 'AAAA' } else { 'A' }
+    $resolved = Resolve-DnsName -Name 'example.com' -Type $qType -ErrorAction Stop
     if (-not $resolved) { throw 'Системный DNS-резолв не вернул ответ.' }
 
     Write-Host "  [OK] IPv4 DNS : $($cur4 -join ', ')" -ForegroundColor Green
-    if ($adapter.IPv6Bound) {
+    if ($applyV6) {
       Write-Host "  [OK] IPv6 DNS : $($cur6 -join ', ')" -ForegroundColor Green
     } else {
-      Write-Host '  [i]  IPv6 отключён на адаптере — применены только IPv4 адреса.' -ForegroundColor DarkGray
+      Write-Host '  [i]  IPv6-интернет не активен или отключён — применены только IPv4 адреса.' -ForegroundColor DarkGray
     }
     Write-Host "  [OK] DoH      : On (automatic template) -> $($provider.DoH) (HTTPS/TLS подтверждён)" -ForegroundColor Green
     Write-Host '  [OK] Проверка : системный DNS-резолв работает штатно.' -ForegroundColor Green
@@ -739,13 +762,14 @@ if (Test-IsAdmin) {
   $idEsc   = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($selectedId)
   $guidEsc = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($adapter.GuidLower)
   $psExe   = Join-Path $PSHOME 'powershell.exe'
+  $noPauseArg = if ($NoPause) { ' -NoPause' } else { '' }
   $childScript = @"
 `$env:YARO_SELF = '$selfEsc'
 `$bytes = [IO.File]::ReadAllBytes(`$env:YARO_SELF)
 `$h = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash(`$bytes))) -replace '-'
 if (`$h -ne '$($script:SelfHash)') { Write-Host '  [ОШИБКА] Файл скрипта изменился после запуска. Отмена.' -ForegroundColor Red; `$null = Read-Host 'Нажмите Enter...'; exit 2 }
 `$c = ([Text.Encoding]::UTF8.GetString(`$bytes) -split '(?m)^:: __YARO_PS_START__\r?`$', 2)[1]
-& ([scriptblock]::Create(`$c)) -ApplyId '$idEsc' -AdapterGuid '$guidEsc'
+& ([scriptblock]::Create(`$c)) -ApplyId '$idEsc' -AdapterGuid '$guidEsc'$noPauseArg
 "@
   $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
   try {

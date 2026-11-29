@@ -184,11 +184,24 @@ public static extern uint PowerSetUserConfiguredACPowerMode(ref Guid mode);
 }
 
 function Set-YaroMachinePerformance {
-  # Argon keeps Ultimate Performance on AC and battery; otherwise prefer the Balanced power mode.
-  if (-not $ArgonPerformance -and (Set-YaroAcPerformanceMode)) {
-    "== Power mode: Best Performance when plugged in"
+  # Argon activates Ultimate Performance; otherwise keep Balanced and request Best Performance on AC.
+  $activeSchemeGuid = $null
+  if (-not $ArgonPerformance) {
+    $balanced = '381b4222-f694-41f0-9685-ff5bb260df2e'
+    $modeSet = Set-YaroAcPerformanceMode
+    if (-not $modeSet -and [bool]((& powercfg.exe /list 2>$null) -match $balanced)) {
+      & powercfg.exe /setactive $balanced *> $null
+      if ($LASTEXITCODE -eq 0) { $modeSet = Set-YaroAcPerformanceMode }
+    }
+    $activeOut = (& powercfg.exe /getactivescheme 2>$null) -join ' '
+    if ($activeOut -match '\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b') { $activeSchemeGuid = $Matches[0] }
+    if ($modeSet) {
+      "== Power mode: Balanced + Best Performance when plugged in"
+    } else {
+      "== Power mode: Balanced (Best Performance AC mode unavailable on this host)"
+    }
   } else {
-    "== Power plan: Ultimate Performance, minimum CPU state 5%"
+    "== Power plan: Ultimate Performance, min CPU 5%, EPP 25/50 AC/DC"
     $scheme = 'e9a42b02-d5df-448d-aa00-03f14749eb62'
     # powercfg /list does not fail for a missing plan, so nothing red ends up in the log
     $schemeAvailable = [bool]((& powercfg.exe /list 2>$null) -match $scheme)
@@ -207,25 +220,42 @@ function Set-YaroMachinePerformance {
       }
       if ($configured) {
         & powercfg.exe /setactive $scheme *> $null
-        if ($LASTEXITCODE -ne 0) { Write-YaroFailure "power plan activation (exit $LASTEXITCODE)" }
+        if ($LASTEXITCODE -ne 0) {
+          Write-YaroFailure "power plan activation (exit $LASTEXITCODE)"
+        } else {
+          $activeSchemeGuid = $scheme
+        }
       }
+      & powercfg.exe /setacvalueindex $scheme SUB_PROCESSOR PERFEPP 25 *> $null
+      & powercfg.exe /setdcvalueindex $scheme SUB_PROCESSOR PERFEPP 50 *> $null
+      & powercfg.exe /setacvalueindex $scheme SUB_PCIEXPRESS ASPM 0 *> $null
+      & powercfg.exe /setdcvalueindex $scheme SUB_PCIEXPRESS ASPM 2 *> $null
     } else {
       Write-YaroFailure 'Ultimate Performance plan unavailable'
     }
   }
+  if ($activeSchemeGuid) {
+    & powercfg.exe /setacvalueindex $activeSchemeGuid SUB_DISK DISKIDLE 0 *> $null
+    & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 *> $null
+    & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 d4e98f31-5ffe-4ce1-be31-1b38b384c009 0 *> $null
+    & powercfg.exe /setactive $activeSchemeGuid *> $null
+  }
 
-  "== Memory compression"
+  "== Memory compression (SysMain active, prefetching disabled)"
+  $prefetch = 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters'
+  Set-YaroRegistryValue $prefetch 'EnableSuperfetch' '0'
+  Set-YaroRegistryValue $prefetch 'EnablePrefetcher' '0'
+  if (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\SysMain' -ErrorAction SilentlyContinue) {
+    Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Services\SysMain' 'Start' '2'
+    & sc.exe config SysMain start= auto *> $null
+  }
   try {
     if (-not (Get-MMAgent -ErrorAction Stop).MemoryCompression) {
       Enable-MMAgent -MemoryCompression -ErrorAction Stop
     }
+    Disable-MMAgent -ApplicationLaunchPrefetching -ErrorAction SilentlyContinue
+    Disable-MMAgent -ApplicationPreLaunch -ErrorAction SilentlyContinue
   } catch { Write-YaroFailure "memory compression: $($_.Exception.Message)" }
-  # Enable-MMAgent can reset SysMain to Automatic; keep Superfetch disabled afterwards.
-  if (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\SysMain' -ErrorAction SilentlyContinue) {
-    & sc.exe config SysMain start= disabled *> $null
-    & sc.exe stop SysMain *> $null
-    Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Services\SysMain' 'Start' '4'
-  }
 }
 
 function Test-YaroOneDriveInactive {
@@ -241,7 +271,12 @@ function Remove-YaroOneDriveStartup([string]$UserHive) {
     if ([Microsoft.Win32.Registry]::GetValue($policy, 'EnableAutoStart', $null) -eq 1) { return }
 
     $run = Get-YaroRegistryPath "$UserHive\Software\Microsoft\Windows\CurrentVersion\Run"
-    $entries = @{ OneDriveSetup = @("$env:SystemRoot\System32\OneDriveSetup.exe") }
+    $entries = @{
+      OneDriveSetup = @(
+        "$env:SystemRoot\System32\OneDriveSetup.exe",
+        "$env:SystemRoot\SysWOW64\OneDriveSetup.exe"
+      )
+    }
     if ($UserHive -eq 'HKCU') {
       $entries['OneDrive'] = @(
         (Join-Path $env:LOCALAPPDATA 'Microsoft\OneDrive\OneDrive.exe')
@@ -286,8 +321,13 @@ function Uninstall-YaroOneDrive {
     }
     if (-not $ran) { "  OneDriveSetup.exe not found (already removed)" }
 
-    foreach ($leftover in (Join-Path $env:LOCALAPPDATA 'Microsoft\OneDrive'), (Join-Path $env:ProgramData 'Microsoft OneDrive')) {
-      if (Test-Path -LiteralPath $leftover) {
+    foreach ($leftover in @(
+      (Join-Path $env:LOCALAPPDATA 'Microsoft\OneDrive'),
+      (Join-Path $env:ProgramData 'Microsoft OneDrive'),
+      (Join-Path $env:ProgramFiles 'Microsoft OneDrive'),
+      ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)') | ForEach-Object { if ($_) { Join-Path $_ 'Microsoft OneDrive' } })
+    )) {
+      if ($leftover -and (Test-Path -LiteralPath $leftover)) {
         Remove-Item -LiteralPath $leftover -Recurse -Force -ErrorAction SilentlyContinue
       }
     }
@@ -309,16 +349,22 @@ function Remove-YaroCoreAI([string]$UserSidValue) {
     $packages = @(Get-AppxPackage -Name 'MicrosoftWindows.Client.CoreAI' -ErrorAction SilentlyContinue)
     if (-not $packages) { return }
     foreach ($pkg in $packages) {
+      $eol = $null
+      $createdEol = $false
       if ($UserSidValue) {
         $eol = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\EndOfLife\$UserSidValue\$($pkg.PackageFullName)"
         if (-not (Test-Path -LiteralPath $eol)) {
           New-Item -Path $eol -Force -ErrorAction SilentlyContinue | Out-Null
+          $createdEol = (Test-Path -LiteralPath $eol)
         }
       }
       try {
         Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction Stop
         "  removed $($pkg.Name)"
       } catch {
+        if ($createdEol -and $eol -and (Test-Path -LiteralPath $eol)) {
+          Remove-Item -LiteralPath $eol -Force -ErrorAction SilentlyContinue
+        }
         "  NOTE CoreAI protected on this Windows build ($($_.Exception.Message))"
       }
     }
@@ -331,7 +377,16 @@ function Set-YaroUserPolicies([string]$UserHive) {
   Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\Explorer" 'DisableSearchBoxSuggestions' '1' 'REG_DWORD'
   if ($DisableWindowsAI) {
     Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\WindowsCopilot" 'TurnOffWindowsCopilot' '1' 'REG_DWORD'
+    Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\WindowsAI" 'DisableAIDataAnalysis' '1' 'REG_DWORD'
+    Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\WindowsAI" 'DisableClickToDo' '1' 'REG_DWORD'
+    Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\WindowsAI" 'DisableSettingsAgent' '1' 'REG_DWORD'
+    Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\WindowsAI" 'DisableAgentConnectors' '1' 'REG_DWORD'
+    Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\WindowsAI" 'DisableAgentWorkspaces' '1' 'REG_DWORD'
+    Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\WindowsAI" 'AllowRecallEnablement' '0' 'REG_DWORD'
+    Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\WindowsAI" 'TurnOffSavingSnapshots' '1' 'REG_DWORD'
   }
+  Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume\Configuration" 'IsResumeAllowed' '0' 'REG_DWORD'
+  Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume\Configuration" 'IsOneDriveResumeAllowed' '0' 'REG_DWORD'
 }
 
 function Set-YaroUserSettings([string]$UserHive) {
@@ -367,19 +422,17 @@ function Set-YaroUserSettings([string]$UserHive) {
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Search" 'BingSearchEnabled' '0' 'REG_DWORD'
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing" 'State' '0x00023c00' 'REG_DWORD'
 
-  if ($UserHive -eq 'HKCU') {
-    # Explorer: hide Home and Gallery from navigation pane
-    Set-YaroRegistryValue "$UserHive\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}" 'System.IsPinnedToNameSpaceTree' '0' 'REG_DWORD'
-    Set-YaroRegistryValue "$UserHive\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}" 'System.IsPinnedToNameSpaceTree' '0' 'REG_DWORD'
+  # Explorer: hide Home and Gallery from navigation pane (for current and new users)
+  Set-YaroRegistryValue "$UserHive\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}" 'System.IsPinnedToNameSpaceTree' '0' 'REG_DWORD'
+  Set-YaroRegistryValue "$UserHive\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}" 'System.IsPinnedToNameSpaceTree' '0' 'REG_DWORD'
 
-    # Windows 10 style context menu (classic CLSID + newer Windows 11 build fallback)
-    foreach ($clsid in '{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}', '{51668040-5e31-4023-bbe3-149163bd80f1}') {
-      Set-YaroRegistryValue "$UserHive\Software\Classes\CLSID\$clsid\InprocServer32" '' '' 'REG_SZ'
-    }
-
-    # Folders: do not guess folder type (faster Explorer)
-    Set-YaroRegistryValue "$UserHive\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell" 'FolderType' 'NotSpecified' 'REG_SZ'
+  # Windows 10 style context menu (classic CLSID + newer Windows 11 build fallback)
+  foreach ($clsid in '{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}', '{51668040-5e31-4023-bbe3-149163bd80f1}') {
+    Set-YaroRegistryValue "$UserHive\Software\Classes\CLSID\$clsid\InprocServer32" '' '' 'REG_SZ'
   }
+
+  # Folders: do not guess folder type (faster Explorer)
+  Set-YaroRegistryValue "$UserHive\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell" 'FolderType' 'NotSpecified' 'REG_SZ'
 
   # Game DVR & Mode
   Set-YaroRegistryValue "$UserHive\System\GameConfigStore" 'GameDVR_Enabled' '0' 'REG_DWORD'
