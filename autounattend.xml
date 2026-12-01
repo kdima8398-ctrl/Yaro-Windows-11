@@ -1160,9 +1160,15 @@ if ($ArgonPerformance) {
         }
     } catch { }
   }
-  # Disable unused kernel ETW AutoLoggers (reduces NonPaged Pool and background tracing overhead)
+  # Disable unused kernel ETW AutoLoggers (reduces NonPaged Pool and background tracing overhead).
+  # Keep DiagLog and WdiContextLog active: DPS (Diagnostic Policy Service) and SRUM (Taskmgr) depend on them.
+  foreach ($reqLg in 'DiagLog', 'WdiContextLog') {
+    if ([Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\WMI\Autologger\$reqLg", 'Start', $null) -eq 0) {
+      Set-YaroRegistryValue "HKLM\SYSTEM\CurrentControlSet\Control\WMI\Autologger\$reqLg" 'Start' '1'
+    }
+  }
   $offLoggers = [System.Collections.Generic.List[string]]@(
-    'DiagLog', 'Diagtrack-Listener', 'WdiContextLog', 'Microsoft-Windows-Rdp-Graphics-RdpIdd-Trace'
+    'Diagtrack-Listener', 'Microsoft-Windows-Rdp-Graphics-RdpIdd-Trace'
   )
   if ($DisablePrinting) { $offLoggers.Add('SpoolerLogger') }
   if ($DisableDefender) { $offLoggers.AddRange([string[]]@('DefenderApiLogger', 'DefenderAuditLogger')) }
