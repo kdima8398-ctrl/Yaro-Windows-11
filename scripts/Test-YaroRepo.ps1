@@ -133,6 +133,7 @@ $cmdFiles = @(
   (Join-Path $repo 'Yaro-Apply.cmd'),
   (Join-Path $repo 'Yaro-DNS.cmd'),
   (Join-Path $repo 'Yaro-Remove-Defender-WIM.cmd'),
+  (Join-Path $repo 'Yaro-Trace.cmd'),
   (Join-Path $repo 'scripts\Remove-Defender-Live.cmd')
 )
 foreach ($f in $cmdFiles) {
@@ -186,11 +187,19 @@ $regErr = 0
 $specText = [IO.File]::ReadAllText((Join-Path $repo 'scripts\Specialize.ps1'), $utf8NoBom)
 $commonText = [IO.File]::ReadAllText((Join-Path $repo 'scripts\YaroCommon.ps1'), $utf8NoBom)
 $badPatterns = @(
-  @{ Text = $specText; File = 'Specialize.ps1'; Regex = 'OverlayTestMode|LargeSystemCache[''"]\s*[''"]1|SystemResponsiveness[''"]\s*[''"]0[''"]|''DisablePagingExecutive''\s*''1''|Get-ScheduledTask|Disable-ScheduledTask|\*S-1-1-0:\(RX\)|\$offLoggers\s*=\s*[\s\S]{0,120}(?:DiagLog|WdiContextLog)'; Why = 'blacklisted tweak, CIM ScheduledTasks, (RX) deny ACL, or disabling DPS ETW loggers' },
+  @{ Text = $specText; File = 'Specialize.ps1'; Regex = 'OverlayTestMode|LargeSystemCache[''"]\s*[''"]1|SystemResponsiveness[''"]\s*[''"]0[''"]|''DisablePagingExecutive''\s*''1''|''DODownloadMode''\s*''100''|Get-ScheduledTask|Disable-ScheduledTask|\*S-1-1-0:\(RX\)|\$offLoggers\s*=\s*[\s\S]{0,120}(?:DiagLog|WdiContextLog)'; Why = 'blacklisted tweak, deprecated DODownloadMode 100, CIM ScheduledTasks, (RX) deny ACL, or disabling DPS ETW loggers' },
   @{ Text = $commonText; File = 'YaroCommon.ps1'; Regex = "'State'\s*'0x00023c00'"; Why = 'WinTrust revocation bypass 0x00023c00' }
 )
 foreach ($bp in $badPatterns) {
   if ($bp.Text -match $bp.Regex) { $regErr++; Fail "Regression in $($bp.File): matched $($bp.Why)" }
+}
+if ($specText -notmatch "'DODownloadMode'\s*'99'") {
+  $regErr++; Fail "Specialize.ps1 must set Delivery Optimization DODownloadMode = 99 (Simple)"
+}
+foreach ($reqKey in 'DisableOneSettingsDownloads', 'DisableInstallTracing', 'EnableFontProviders', 'EnableWindowsBackup') {
+  if ($specText -notmatch [Regex]::Escape("'$reqKey'")) {
+    $regErr++; Fail "Specialize.ps1 is missing required policy $reqKey"
+  }
 }
 
 $optNames = [Regex]::Matches($commonText, '(?m)^(\$[A-Za-z0-9_]+)\s*=\s*(?:\$true|\$false|\$null)\b') | ForEach-Object { $_.Groups[1].Value }

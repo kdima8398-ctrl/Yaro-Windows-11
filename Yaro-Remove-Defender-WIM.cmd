@@ -138,7 +138,7 @@ if /i not "%CONFIRM%"=="Y" (
 set "CLEAN_APPS="
 set /p "CLEAN_APPS=Удалить также 40+ встроенных UWP-приложений (Copilot, Teams, Xbox, Clipchamp) офлайн? (Y/N): "
 set "REPACK_WIM="
-set /p "REPACK_WIM=Перепаковать install.wim в конце (оставить только Pro и сжать размер образа)? (Y/N): "
+set /p "REPACK_WIM=Очистить WinSxS (/ResetBase) и перепаковать install.wim (только Pro + сжатие)? (Y/N): "
 
 :: 3. Создание папки монтирования
 set "MOUNT_DIR=%SystemDrive%\Yaro_Wim_Mount"
@@ -161,8 +161,9 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-:: 4b. Опциональная офлайн-очистка UWP и Recall ДО загрузки кустов реестра (иначе DISM получит занятый куст)
+:: 4b. Опциональная офлайн-очистка UWP, Recall и WinSxS ДО загрузки кустов реестра (иначе DISM получит занятый куст)
 set "REMOVED_APPS=0"
+set "WINSXS_CLEANED=0"
 if /i "%CLEAN_APPS%"=="Y" (
     echo.
     echo [2/6] Офлайн-удаление предустановленных UWP-приложений и Recall из образа...
@@ -174,6 +175,17 @@ if /i "%CLEAN_APPS%"=="Y" (
 ) else (
     echo.
     echo [2/6] Офлайн-удаление UWP пропущено ^(выбрано N^).
+)
+if /i "%REPACK_WIM%"=="Y" (
+    echo.
+    echo [*] Офлайн-очистка WinSxS ^(DISM /StartComponentCleanup /ResetBase^)...
+    dism /Image:"%MOUNT_DIR%" /Cleanup-Image /StartComponentCleanup /ResetBase
+    if errorlevel 1 (
+        echo  [!] Очистка WinSxS не выполнена ^(возможно, в образе есть незавершённые обновления^) - продолжаем.
+    ) else (
+        set "WINSXS_CLEANED=1"
+        echo  [+] Хранилище компонентов WinSxS в образе очищено.
+    )
 )
 
 :: 5. Загрузка офлайн-кустов реестра
@@ -320,6 +332,7 @@ echo ===========================================================================
 if not defined LEFT if "%FAILS%"=="0" (
     echo   ГОТОВО! Windows 11 Pro, индекс %INDEX%: отключено служб и драйверов: %OFF%.
     if /i "%CLEAN_APPS%"=="Y" echo   Офлайн удалено предустановленных UWP-пакетов: %REMOVED_APPS%.
+    if "%WINSXS_CLEANED%"=="1" echo   Очищено хранилище компонентов WinSxS ^(/StartComponentCleanup /ResetBase^).
     echo   TamperProtection = 0 и все политики Defender записаны без ошибок.
     echo   Образ можно использовать для чистой установки.
     if defined ABSENT echo   В этой сборке Windows нет служб:%ABSENT%

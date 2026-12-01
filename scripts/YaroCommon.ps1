@@ -488,6 +488,7 @@ function Set-YaroUserSettings([string]$UserHive) {
   Set-YaroRegistryValue $adv 'LaunchTo' '1' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'HideFileExt' '0' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'Start_TrackProgs' '0' 'REG_DWORD'
+  Set-YaroRegistryValue $adv 'Start_TrackDocs' '0' 'REG_DWORD'
   # Start and Explorer: no recommendations, account nags or sync-provider ads (nothing fetched for them)
   Set-YaroRegistryValue $adv 'Start_IrisRecommendations' '0' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'Start_AccountNotifications' '0' 'REG_DWORD'

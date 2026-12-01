@@ -616,6 +616,7 @@ function Set-YaroUserSettings([string]$UserHive) {
   Set-YaroRegistryValue $adv 'LaunchTo' '1' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'HideFileExt' '0' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'Start_TrackProgs' '0' 'REG_DWORD'
+  Set-YaroRegistryValue $adv 'Start_TrackDocs' '0' 'REG_DWORD'
   # Start and Explorer: no recommendations, account nags or sync-provider ads (nothing fetched for them)
   Set-YaroRegistryValue $adv 'Start_IrisRecommendations' '0' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'Start_AccountNotifications' '0' 'REG_DWORD'
@@ -898,6 +899,8 @@ Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server' 'f
 "== Registry: setup, updates, privacy"
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\BitLocker' 'PreventDeviceEncryption' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE' 'DisableOOBEUpdate' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE' 'AllowOOBEUpdates' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE' 'DisablePrivacyExperience' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE' 'DisableOOBEUpdate' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE' 'HideOOBEUpdate' '1'
 if ($PauseUpdates) {
@@ -914,12 +917,26 @@ Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' '
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection' 'AllowTelemetry' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'DoNotShowFeedbackNotifications' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'DisableOneSettingsDownloads' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'LimitDiagnosticLogCollection' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'LimitDumpCollection' '1'
+# Disable AppCompat & AppDeviceInventory runtime tracing/sampling (keeps compat shims engine intact)
+$appCompatPol = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\AppCompat'
+Set-YaroRegistryValue $appCompatPol 'AITEnable' '0'
+foreach ($ac in 'DisableInventory', 'DisablePCA', 'DisableUAR', 'DisableInstallTracing',
+                'DisableAPISampling', 'DisableApplicationFootprint',
+                'DisableWin32AppBackup', 'DisableApplicationInboxDependencyData') {
+  Set-YaroRegistryValue $appCompatPol $ac '1'
+}
 # Advertising ID off for every user by policy; apps cannot get it and the switch in Settings stays locked
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo' 'DisabledByGroupPolicy' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System' 'EnableActivityFeed' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System' 'PublishUserActivities' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System' 'UploadUserActivities' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System' 'EnableCdp' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System' 'EnableFontProviders' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System' 'AllowCrossDeviceClipboard' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System' 'EnableAppUriHandlers' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableWindowsConsumerFeatures' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableConsumerAccountStateContent' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableCloudOptimizedContent' '1'
@@ -935,9 +952,15 @@ Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting' 
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting' 'DontShowUI' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\PushToInstall' 'DisablePushToInstall' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\MRT' 'DontOfferThroughWUAU' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\MRT' 'DontReportInfectionInformation' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Teams' 'DisableInstallation' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Mail' 'PreventRun' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Chat' 'ChatIcon' '3'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'AllowOnlineTips' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Explorer' 'HideRecommendedSection' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Explorer' 'HideRecommendedPersonalizedSites' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Explorer' 'HideRecentlyAddedApps' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\ShareSheet' 'DisableShareAppPromotions' '1'
 if (-not $Live) {
   Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\Start' 'ConfigureStartPins' '{"pinnedList": [{}]}' 'REG_SZ'
 }
@@ -950,20 +973,42 @@ foreach ($oobeTask in 'OutlookUpdate', 'DevHomeUpdate', 'CrossDeviceUpdate', 'TF
     if (Test-Path -LiteralPath $oobePath) { Remove-Item -LiteralPath $oobePath -Recurse -Force -ErrorAction SilentlyContinue }
   }
 }
-Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' 'DODownloadMode' '0'
+# Delivery Optimization Simple mode (99): direct HTTP only, no P2P and no DO cloud service contact; 1 GB cache cap
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' 'DODownloadMode' '99'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' 'DOAbsoluteMaxCacheSize' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\WindowsStore' 'AutoDownload' '2'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Appx' 'AllowAutomaticAppArchiving' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Appx' 'DisableBackgroundAutoUpdates' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient' 'EnableMulticast' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient' 'EnableMDNS' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient' 'EnableNetbios' '0'
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters' 'EnableMDNS' '0'
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters' 'EnableLMHOSTS' '0'
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' 'EnableICMPRedirect' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\TCPIP\v6Transition' 'Teredo_State' 'Disabled' 'REG_SZ'
 & netsh.exe int isatap set state disabled *> $null
 & netsh.exe int 6to4 set state disabled *> $null
+& netsh.exe int teredo set state disabled *> $null
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Connect' 'AllowProjectionToPC' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\LiveCaptions' 'AllowLiveCaptions' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location' 'Value' 'Deny' 'REG_SZ'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Sensor\Overrides\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}' 'SensorPermissionState' '0'
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Services\lfsvc\Service\Configuration' 'Status' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors' 'DisableLocation' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors' 'DisableWindowsLocationProvider' '1'
 Set-YaroRegistryValue 'HKLM\SYSTEM\Maps' 'AutoUpdateEnabled' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Maps' 'AutoDownloadAndUpdateMapData' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Maps' 'AllowUntriggeredNetworkTrafficOnSettingsPage' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds' 'EnableFeeds' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\FindMyDevice' 'AllowFindMyDevice' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\StorageHealth' 'AllowDiskHealthModelUpdates' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\SettingSync' 'DisableSettingSync' '2'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\SettingSync' 'DisableSettingSyncUserOverride' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\SettingSync' 'EnableWindowsBackup' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\PreviewBuilds' 'AllowBuildPreview' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Messaging' 'AllowMessageSync' '0'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\CurrentVersion\Software Protection Platform' 'NoGenTicket' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\PushNotifications' 'NoCloudApplicationNotification' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' '0'
 if ($DisableWindowsAI) {
   Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot' '1'
@@ -982,6 +1027,9 @@ Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\GameDVR' 'AllowG
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\StorageSense' 'AllowStorageSenseGlobal' '0'
 $oneDrivePolicy = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\OneDrive'
 Set-YaroRegistryValue $oneDrivePolicy 'DisableFileSyncNGSC' '1'
+if ($RemoveOneDrive) {
+  Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\OneDrive' 'PreventNetworkTrafficPreUserSignIn' '1'
+}
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\WindowsInkWorkspace' 'AllowWindowsInkWorkspace' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\PassportForWork' 'Enabled' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoDriveTypeAutoRun' '255'
@@ -1060,6 +1108,7 @@ Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DriverSearching'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DriverSearching' 'SearchOrderConfig' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching' 'SearchOrderConfig' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Device Metadata' 'PreventDeviceMetadataFromNetwork' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Device Metadata' 'PreventDeviceMetadataFromNetwork' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Settings' 'DisableSendGenericDriverNotFoundToWER' '1'
 if ($DisableSmartScreen) {
   Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy' 'VerifiedAndReputablePolicyState' '0'
