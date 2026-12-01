@@ -122,7 +122,7 @@ function Repair-YaroWindowsTemp([string]$Path = (Join-Path $env:SystemRoot 'Temp
 function Clear-YaroUserServiceTemplate([string]$Name) {
   $subkey = "SYSTEM\CurrentControlSet\Services\$Name"
   $props = Get-ItemProperty -LiteralPath "HKLM:\$subkey" -ErrorAction SilentlyContinue
-  if ($props -and $props.Start -eq 4 -and $props.UserServiceFlags -eq 3) {
+  if ($props -and $props.Start -eq 4 -and $props.UserServiceFlags -ne 0) {
     Set-YaroRegistryValue "HKLM\$subkey" 'UserServiceFlags' '0'
   }
 }
@@ -166,14 +166,16 @@ public static extern uint CallNtPowerInformation(int informationLevel, IntPtr in
 }
 
 # SYSTEM_POWER_CAPABILITIES (level 4, 76 bytes): byte[20] is AoAc (S0 Low Power Idle / Modern Standby).
+# If the WinAPI probe fails, return $true (safer Balanced fallback that preserves ASPM/USB sleep).
 function Test-YaroModernStandby {
   try {
     Initialize-YaroPowerInterop
     $caps = New-Object byte[] 76
     $status = [Yaro.PowerMode]::CallNtPowerInformation(4, [IntPtr]::Zero, 0, $caps, 76)
-    return ($status -eq 0 -and $caps[20] -ne 0)
+    if ($status -ne 0) { return $true }
+    return ($caps[20] -ne 0)
   } catch {
-    return $false
+    return $true
   }
 }
 
@@ -497,9 +499,11 @@ function Set-YaroUserSettings([string]$UserHive) {
 
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Search" 'SearchboxTaskbarMode' '0' 'REG_DWORD'
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Search" 'BingSearchEnabled' '0' 'REG_DWORD'
+  # WinTrust bit 0x200 (WTPF_IGNOREREVOKATION): 0 = publisher revocation check ON (0x23c00), 1 = OFF (0x23e00).
   $wtUserKey = "$UserHive\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing"
-  if ([Microsoft.Win32.Registry]::GetValue((Get-YaroRegistryPath $wtUserKey), 'State', $null) -eq 0x00023c00) {
-    Set-YaroRegistryValue $wtUserKey 'State' '0x00023e00' 'REG_DWORD'
+  $wtCur = [Microsoft.Win32.Registry]::GetValue((Get-YaroRegistryPath $wtUserKey), 'State', $null)
+  if ($wtCur -is [int] -and (($wtCur -band 0x200) -ne 0)) {
+    Set-YaroRegistryValue $wtUserKey 'State' ('0x{0:x8}' -f ($wtCur -band (-bnot 0x200))) 'REG_DWORD'
   }
 
   # Explorer: hide Home and Gallery from navigation pane (for current and new users)

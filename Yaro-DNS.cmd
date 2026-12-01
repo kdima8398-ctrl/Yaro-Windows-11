@@ -20,8 +20,11 @@ goto :parse_args
 
 "%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c))"
 set "YARO_ERR=%ERRORLEVEL%"
-endlocal & if defined YARO_OLD_CP chcp %YARO_OLD_CP% >nul 2>&1
-exit /b %YARO_ERR%
+if defined YARO_OLD_CP (
+    endlocal & chcp %YARO_OLD_CP% >nul 2>&1 & exit /b %YARO_ERR%
+) else (
+    endlocal & exit /b %YARO_ERR%
+)
 
 :: __YARO_PS_START__
 param(
@@ -385,25 +388,34 @@ function Test-DoHHttpQuery {
     [bool]$Http2Only = $false
   )
   $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-  if (-not (Test-Path -LiteralPath $curl -PathType Leaf)) { return $true }
+  if (-not (Test-Path -LiteralPath $curl -PathType Leaf)) {
+    return [pscustomobject]@{ Status = 'NO_CURL'; Code = '' }
+  }
+  $curlVer = ((& $curl --version 2>$null) -join ' ')
+  $hasHttp2 = ($curlVer -match '(?i)\bHTTP2\b')
   $hostName = ([Uri]$Url).Host
   $b64 = [Convert]::ToBase64String((New-DnsQueryBytes 'example.com' 0x4242)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
   $sep = if ($Url -match '\?') { '&' } else { '?' }
   $queryUrl = "$Url${sep}dns=$b64"
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ("yaro_doh_{0}.bin" -f [Guid]::NewGuid().ToString('N'))
   try {
-    $code = & $curl --http2 -sS -m 3 --resolve "${hostName}:443:${ServerIp}" -H 'Accept: application/dns-message' -o $tmp -w '%{http_code}' $queryUrl 2>$null
-    if ($code -eq '200' -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {
+    $curlArgs = @()
+    if ($hasHttp2) { $curlArgs += '--http2' }
+    $curlArgs += @('-sS', '-m', '3', '--resolve', "${hostName}:443:${ServerIp}", '-H', 'Accept: application/dns-message', '-o', $tmp, '-w', '%{http_code}', $queryUrl)
+    $code = & $curl @curlArgs 2>$null
+    if ($LASTEXITCODE -eq 0 -and $code -eq '200' -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {
       $resp = [IO.File]::ReadAllBytes($tmp)
-      return ($resp.Length -ge 12 -and $resp[0] -eq 0x42 -and $resp[1] -eq 0x42 -and (($resp[3] -band 0x0F) -eq 0))
+      if ($resp.Length -ge 12 -and $resp[0] -eq 0x42 -and $resp[1] -eq 0x42 -and (($resp[3] -band 0x0F) -eq 0)) {
+        return [pscustomobject]@{ Status = 'OK'; Code = '200' }
+      }
     }
-    if ($Http2Only -and $code -eq '505') {
-      # Older Windows curl without HTTP/2 support triggers HTTP 505 from Quad9; TLS cert check already verified host identity.
-      return $true
+    if ($Http2Only -and -not $hasHttp2 -and $code -eq '505') {
+      # Built-in Windows curl without HTTP/2 triggers HTTP 505 on HTTP/2-only endpoints (e.g. Quad9); TLS identity is verified separately.
+      return [pscustomobject]@{ Status = 'HTTP2_ONLY_505'; Code = '505' }
     }
-    return $false
+    return [pscustomobject]@{ Status = 'FAIL'; Code = [string]$code }
   } catch {
-    return $false
+    return [pscustomobject]@{ Status = 'FAIL'; Code = '' }
   } finally {
     if (Test-Path -LiteralPath $tmp -ErrorAction SilentlyContinue) {
       Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
@@ -478,7 +490,6 @@ function Apply-DnsSelection {
       Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
     }
     Clear-DnsClientCache
-    & ipconfig.exe /flushdns *> $null
     Write-Host '  [OK] Восстановлен автоматический DNS от роутера/провайдера (DHCP).' -ForegroundColor Green
     return
   }
@@ -488,37 +499,56 @@ function Apply-DnsSelection {
 
   Write-Host "  Применение $($provider.Name) на '$($adapter.Name)'..." -ForegroundColor Cyan
 
-  # Save exact pre-change settings for rollback if verification fails.
+  # 1. Pre-flight DoH TLS + HTTPS verification BEFORE changing anything (so failure never triggers rollback)
+  $useV6Test = (-not $adapter.HasIPv4Net) -and $adapter.HasIPv6Net -and ($provider.IPv6.Count -gt 0)
+  $probeIp = if ($useV6Test) { $provider.IPv6[0] } else { $provider.IPv4[0] }
+  $tlsOk = Test-DoHEndpoint -ServerIp $probeIp -Url $provider.DoH
+  $httpRes = Test-DoHHttpQuery -ServerIp $probeIp -Url $provider.DoH -Http2Only $provider.Http2Only
+  if (-not $tlsOk) {
+    throw "Сервер $probeIp не прошёл прямую TLS-проверку для DoH ($($provider.DoH))."
+  }
+  if ($httpRes.Status -eq 'FAIL') {
+    throw "Сервер $probeIp не вернул валидный DNS-ответ по HTTPS (HTTP $($httpRes.Code)) для $($provider.DoH)."
+  }
+  if ($httpRes.Status -eq 'NO_CURL') {
+    Write-Host '  [i]  curl.exe отсутствует — HTTPS-ответ не проверен, TLS-сертификат подтверждён.' -ForegroundColor DarkGray
+  } elseif ($httpRes.Status -eq 'HTTP2_ONLY_505') {
+    Write-Host '  [i]  Штатный curl без HTTP/2 получил HTTP 505 от HTTP/2-only сервера — TLS-сертификат подтверждён.' -ForegroundColor DarkGray
+  }
+
+  # Save exact pre-change adapter and touched global DoH settings for rollback.
   $snapshot = Get-AdapterSnapshot -GuidLower $adapter.GuidLower -Alias $adapter.Name -IfIndex $adapter.IfIndex
+  $applyV6 = ($adapter.IPv6Bound -and $adapter.HasIPv6Net)
+  $allIps = @($provider.IPv4)
+  if ($applyV6) { $allIps += $provider.IPv6 }
+  $globalDohSnap = @{}
+  foreach ($ip in $allIps) {
+    $globalDohSnap[$ip] = Get-DnsClientDohServerAddress -ServerAddress $ip -ErrorAction SilentlyContinue
+  }
+  $touchedGlobal = New-Object System.Collections.Generic.List[string]
+  $touchedAdapter = $false
 
   try {
-    # 1. Verify direct-IP DoH TLS + HTTP before applying changes (support IPv6-only routes cleanly)
-    $useV6Test = (-not $adapter.HasIPv4Net) -and $adapter.HasIPv6Net -and ($provider.IPv6.Count -gt 0)
-    $probeIp = if ($useV6Test) { $provider.IPv6[0] } else { $provider.IPv4[0] }
-    $tlsOk = Test-DoHEndpoint -ServerIp $probeIp -Url $provider.DoH
-    $httpOk = Test-DoHHttpQuery -ServerIp $probeIp -Url $provider.DoH -Http2Only $provider.Http2Only
-    if (-not $tlsOk -or -not $httpOk) {
-      throw "Сервер $probeIp не прошёл прямую проверку HTTPS/TLS для DoH ($($provider.DoH))."
-    }
-
     # 2. Register or update DoH template globally
-    $applyV6 = ($adapter.IPv6Bound -and $adapter.HasIPv6Net)
-    $allIps = @($provider.IPv4)
-    if ($applyV6) { $allIps += $provider.IPv6 }
     foreach ($ip in $allIps) {
-      $existing = Get-DnsClientDohServerAddress -ServerAddress $ip -ErrorAction SilentlyContinue
+      $existing = $globalDohSnap[$ip]
       if (-not $existing) {
         Add-DnsClientDohServerAddress -ServerAddress $ip -DohTemplate $provider.DoH -AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction Stop | Out-Null
+        $touchedGlobal.Add($ip)
       } elseif ($existing.DohTemplate -ne $provider.DoH) {
         Set-DnsClientDohServerAddress -ServerAddress $ip -DohTemplate $provider.DoH -AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction SilentlyContinue | Out-Null
+        $touchedGlobal.Add($ip)
       }
     }
 
     # 3. Apply IPv4 + IPv6 (when active IPv6 connectivity exists) DNS server addresses in a single call
+    $touchedAdapter = $true
     Set-DnsClientServerAddress -InterfaceIndex $adapter.IfIndex -ServerAddresses $allIps -ErrorAction Stop
 
     # 4. Apply per-interface DoH ("On (automatic template)" -> QWord DohFlags = 17, plus DohTemplate)
-    foreach ($sub in 'Doh', 'Doh6') {
+    # Preserve existing Doh6 entries if IPv6 route is temporarily absent.
+    $subsToReset = if ($applyV6) { @('Doh', 'Doh6') } else { @('Doh') }
+    foreach ($sub in $subsToReset) {
       $subPath = Join-Path $base $sub
       if (Test-Path -LiteralPath $subPath) {
         Remove-Item -LiteralPath $subPath -Recurse -Force -ErrorAction SilentlyContinue
@@ -538,11 +568,20 @@ function Apply-DnsSelection {
     }
 
     Clear-DnsClientCache
-    & ipconfig.exe /flushdns *> $null
 
-    # 5. Verify saved settings and live system resolution
+    # 5. Verify saved IP addresses, per-interface DoH flags, and live system resolution
     $cur4 = @((Get-DnsClientServerAddress -InterfaceIndex $adapter.IfIndex -AddressFamily IPv4 -ErrorAction Stop).ServerAddresses)
     $cur6 = @((Get-DnsClientServerAddress -InterfaceIndex $adapter.IfIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue).ServerAddresses)
+    $missingV4 = @($provider.IPv4 | Where-Object { $_ -notin $cur4 })
+    if ($missingV4.Count -gt 0) {
+      throw "Не удалось подтвердить записанные IPv4 DNS-адреса: $($missingV4 -join ', ')"
+    }
+    if ($applyV6) {
+      $missingV6 = @($provider.IPv6 | Where-Object { $_ -notin $cur6 })
+      if ($missingV6.Count -gt 0) {
+        throw "Не удалось подтвердить записанные IPv6 DNS-адреса: $($missingV6 -join ', ')"
+      }
+    }
     $dohMap = Get-InterfaceDohMap $adapter.GuidLower
     $missingDoh = @($allIps | Where-Object { -not $dohMap.ContainsKey($_) -or $dohMap[$_].Flags -ne 17 })
     if ($missingDoh.Count -gt 0) {
@@ -558,11 +597,21 @@ function Apply-DnsSelection {
     } else {
       Write-Host '  [i]  IPv6-интернет не активен или отключён — применены только IPv4 адреса.' -ForegroundColor DarkGray
     }
-    Write-Host "  [OK] DoH      : On (automatic template) -> $($provider.DoH) (HTTPS/TLS подтверждён)" -ForegroundColor Green
+    Write-Host "  [OK] DoH      : On (automatic template) -> $($provider.DoH) (TLS/HTTPS: $($httpRes.Status))" -ForegroundColor Green
     Write-Host '  [OK] Проверка : системный DNS-резолв работает штатно.' -ForegroundColor Green
   } catch {
     Write-Host "  [!] Ошибка проверки — выполняю откат к прежним настройкам DNS..." -ForegroundColor Yellow
-    Restore-AdapterSnapshot -Snap $snapshot -IPv6Bound $adapter.IPv6Bound
+    if ($touchedAdapter) {
+      Restore-AdapterSnapshot -Snap $snapshot -IPv6Bound $adapter.IPv6Bound
+    }
+    foreach ($ip in $touchedGlobal) {
+      $orig = $globalDohSnap[$ip]
+      if (-not $orig) {
+        Remove-DnsClientDohServerAddress -ServerAddress $ip -ErrorAction SilentlyContinue | Out-Null
+      } else {
+        Set-DnsClientDohServerAddress -ServerAddress $ip -DohTemplate $orig.DohTemplate -AllowFallbackToUdp $orig.AllowFallbackToUdp -AutoUpgrade $orig.AutoUpgrade -ErrorAction SilentlyContinue | Out-Null
+      }
+    }
     throw
   }
 }
@@ -702,7 +751,8 @@ if ($nativeRow -and $nativeRow.Udp4Med -lt 9999) {
   $cacheNote = if ($nativeRow.Udp4Med -lt 4.0) { 'локальный кэш роутера, без DoH' } else { 'без DoH' }
   Write-Host ("  Родной DNS ({0}) : {1:N1} ms  ({2})" -f $nativeRow.IPv4, $nativeRow.Udp4Med, $cacheNote)
 }
-Write-Host ("  Самый быстрый с DoH  : {0} — {1:N1} ms ({2})" -f $wp.Name, $winner.Udp4Med, $wp.Filter) -ForegroundColor Green
+$dohInfo = if ($null -ne $winner.DohMs) { ('DoH TCP/TLS {0:N1} ms' -f $winner.DohMs) } else { 'DoH TLS n/a' }
+Write-Host ("  Быстрейший (UDP+DoH) : {0} — UDP {1:N1} ms, {2} ({3})" -f $wp.Name, $winner.Udp4Med, $dohInfo, $wp.Filter) -ForegroundColor Green
 Write-Host ("    IPv4 : {0}" -f ($wp.IPv4 -join ', '))
 Write-Host ("    IPv6 : {0}" -f ($wp.IPv6 -join ', '))
 Write-Host ("    DoH  : {0}  [On (automatic)]" -f $wp.DoH)

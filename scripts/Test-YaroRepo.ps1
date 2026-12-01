@@ -153,6 +153,9 @@ foreach ($f in $cmdFiles) {
     if ($l -match '\bicacls\b' -and $l -match '\b(Everyone|Administrators):') {
       $cmdErr++; Fail "${name}:$($i + 1) localized icacls principal name (use SID *S-1-...)"
     }
+    if ($l -match '(?i)\bfor\s+/f\b.*usebackq.*\(`".*"`\)') {
+      $cmdErr++; Fail "${name}:$($i + 1) for /f usebackq command starts AND ends with double quotes (cmd.exe /c strips outer quotes!)"
+    }
     $depth = [Math]::Max(0, $depth + ([Regex]::Matches($clean, '\(')).Count - ([Regex]::Matches($clean, '\)')).Count)
   }
   if (-not $hasDde) { $cmdErr++; Fail "$name missing DisableDelayedExpansion" }
@@ -186,12 +189,17 @@ Write-Host '== 5. Regression guards, README option sync & runtime smoke test' -F
 $regErr = 0
 $specText = [IO.File]::ReadAllText((Join-Path $repo 'scripts\Specialize.ps1'), $utf8NoBom)
 $commonText = [IO.File]::ReadAllText((Join-Path $repo 'scripts\YaroCommon.ps1'), $utf8NoBom)
+$dnsText = [IO.File]::ReadAllText((Join-Path $repo 'Yaro-DNS.cmd'), $utf8NoBom)
 $badPatterns = @(
-  @{ Text = $specText; File = 'Specialize.ps1'; Regex = 'OverlayTestMode|LargeSystemCache[''"]\s*[''"]1|SystemResponsiveness[''"]\s*[''"]0[''"]|''DisablePagingExecutive''\s*''1''|''DODownloadMode''\s*''100''|Get-ScheduledTask|Disable-ScheduledTask|\*S-1-1-0:\(RX\)|\$offLoggers\s*=\s*[\s\S]{0,120}(?:DiagLog|WdiContextLog)'; Why = 'blacklisted tweak, deprecated DODownloadMode 100, CIM ScheduledTasks, (RX) deny ACL, or disabling DPS ETW loggers' },
-  @{ Text = $commonText; File = 'YaroCommon.ps1'; Regex = "'State'\s*'0x00023c00'"; Why = 'WinTrust revocation bypass 0x00023c00' }
+  @{ Text = $specText; File = 'Specialize.ps1'; Regex = 'OverlayTestMode|LargeSystemCache[''"]\s*[''"]1|SystemResponsiveness[''"]\s*[''"]0[''"]|''DisablePagingExecutive''\s*''1''|''DODownloadMode''\s*''100''|''State''\s*''0x00023e00''|\$disableSvcs\s*=[\s\S]{0,400}''SharedAccess''|Get-ScheduledTask|Disable-ScheduledTask|\*S-1-1-0:\(RX\)|\$offLoggers\s*=\s*[\s\S]{0,120}(?:DiagLog|WdiContextLog)'; Why = 'blacklisted tweak, deprecated DODownloadMode 100, inverted WinTrust 0x23e00, disabling SharedAccess (breaks WSL2), CIM ScheduledTasks, (RX) deny ACL, or disabling DPS ETW loggers' },
+  @{ Text = $commonText; File = 'YaroCommon.ps1'; Regex = "'State'\s*'0x00023e00'"; Why = 'inverted WinTrust publisher revocation bypass 0x00023e00 (WTPF_IGNOREREVOKATION)' },
+  @{ Text = $dnsText; File = 'Yaro-DNS.cmd'; Regex = '& \$curl --http2\b'; Why = 'unconditional curl --http2 (unsupported by built-in Windows Schannel curl)' }
 )
 foreach ($bp in $badPatterns) {
   if ($bp.Text -match $bp.Regex) { $regErr++; Fail "Regression in $($bp.File): matched $($bp.Why)" }
+}
+if ($commonText -notmatch '-bnot\s+0x200' -or $specText -notmatch '-bnot\s+0x200') {
+  $regErr++; Fail 'WinTrust bit 0x200 (WTPF_IGNOREREVOKATION) clearing guard missing in YaroCommon.ps1 or Specialize.ps1'
 }
 if ($specText -notmatch "'DODownloadMode'\s*'99'") {
   $regErr++; Fail "Specialize.ps1 must set Delivery Optimization DODownloadMode = 99 (Simple)"

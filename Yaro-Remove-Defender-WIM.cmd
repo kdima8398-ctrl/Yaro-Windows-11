@@ -19,6 +19,7 @@ if %errorlevel% neq 0 (
 set "YARO_SELF=%~f0"
 set "YARO_PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "YARO_PS=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+set "YARO_PS_RUN=$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode $env:YARO_MODE"
 set "SERVICES=WinDefend WdNisSvc Sense MDCoreSvc webthreatdefsvc webthreatdefusersvc wscsvc SecurityHealthService WdFilter WdBoot WdNisDrv"
 
 echo.
@@ -36,7 +37,8 @@ echo.
 
 :: 1. Поиск доступного для записи install.wim на флешках/дисках или запрос пути
 set "WIM_PATH="
-for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode FindWim"`) do (
+set "YARO_MODE=FindWim"
+for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command iex $env:YARO_PS_RUN`) do (
     if "%%A"=="WIM" (
         set "WIM_PATH=%%B"
         echo  [+] Обнаружен доступный для записи образ: %%B
@@ -60,7 +62,8 @@ set "USER_INPUT=%USER_INPUT:"=%"
 if "%USER_INPUT%"=="" goto :ask_path
 
 set "YARO_INPUT=%USER_INPUT%"
-for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode ResolveInput"`) do (
+set "YARO_MODE=ResolveInput"
+for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command iex $env:YARO_PS_RUN`) do (
     if "%%A"=="WIM" (
         set "WIM_PATH=%%B"
         goto :found_wim
@@ -70,8 +73,8 @@ for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -Execution
         echo  [*] Обнаружен install.esd - сжатый образ: "%%B"
         echo      Файлы ESD нельзя изменять напрямую. Узнайте индекс Windows 11 Pro:
         echo      dism /Get-WimInfo /WimFile:"%%B"
-        echo      Затем экспортируйте нужный индекс Pro ^(часто это 6, не 1 Home^) в install.wim:
-        echo      dism /Export-Image /SourceImageFile:"%%B" /SourceIndex:6 /DestinationImageFile:"%%~dpBinstall.wim" /Compress:max
+        echo      Затем экспортируйте нужный индекс Pro из списка выше в install.wim:
+        echo      dism /Export-Image /SourceImageFile:"%%B" /SourceIndex:ИНДЕКС_PRO /DestinationImageFile:"%%~dpBinstall.wim" /Compress:max
         echo.
         pause
         goto :ask_path
@@ -103,7 +106,8 @@ echo  Поиск редакции Windows 11 Pro в образе...
 set "INDEX="
 set "WIM_ERR="
 set "YARO_WIM=%WIM_PATH%"
-for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode GetProIndex"`) do (
+set "YARO_MODE=GetProIndex"
+for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command iex $env:YARO_PS_RUN`) do (
     if "%%A"=="IDX" set "INDEX=%%B"
     if "%%A"=="ERR" set "WIM_ERR=%%B"
 )
@@ -129,6 +133,7 @@ echo  Внимание: перед продолжением убедитесь, 
 echo.
 set "CONFIRM="
 set /p "CONFIRM=Изменить редакцию Windows 11 Pro (индекс %INDEX%)? (Y/N): "
+if defined CONFIRM set "CONFIRM=%CONFIRM:"=%"
 if /i not "%CONFIRM%"=="Y" (
     echo Отменено пользователем.
     pause
@@ -137,17 +142,24 @@ if /i not "%CONFIRM%"=="Y" (
 
 set "CLEAN_APPS="
 set /p "CLEAN_APPS=Удалить также 40+ встроенных UWP-приложений (Copilot, Teams, Xbox, Clipchamp) офлайн? (Y/N): "
+if defined CLEAN_APPS set "CLEAN_APPS=%CLEAN_APPS:"=%"
 set "REPACK_WIM="
 set /p "REPACK_WIM=Очистить WinSxS (/ResetBase) и перепаковать install.wim (только Pro + сжатие)? (Y/N): "
+if defined REPACK_WIM set "REPACK_WIM=%REPACK_WIM:"=%"
 
-:: 3. Создание папки монтирования
-set "MOUNT_DIR=%SystemDrive%\Yaro_Wim_Mount"
-if exist "%MOUNT_DIR%" (
-    echo  Очистка старой папки монтирования...
-    dism /Unmount-Wim /MountDir:"%MOUNT_DIR%" /Discard >nul 2>&1
-    rd /s /q "%MOUNT_DIR%" >nul 2>&1
-)
+:: 3. Создание уникальной папки монтирования (никогда не трогает чужие каталоги)
+set "WIM_MOUNTED=0"
+set "SYS_LOADED=0"
+set "SOFT_LOADED=0"
+:make_mount_dir
+set "MOUNT_DIR=%SystemDrive%\Yaro_Wim_Mount_%RANDOM%_%RANDOM%"
+if exist "%MOUNT_DIR%" goto :make_mount_dir
 mkdir "%MOUNT_DIR%"
+if %errorlevel% neq 0 (
+    echo [ОШИБКА] Не удалось создать временную папку монтирования "%MOUNT_DIR%".
+    pause
+    exit /b 1
+)
 
 :: 4. Монтирование WIM
 echo.
@@ -160,6 +172,7 @@ if %errorlevel% neq 0 (
     pause
     exit /b 1
 )
+set "WIM_MOUNTED=1"
 
 :: 4b. Опциональная офлайн-очистка UWP, Recall и WinSxS ДО загрузки кустов реестра (иначе DISM получит занятый куст)
 set "REMOVED_APPS=0"
@@ -168,7 +181,8 @@ if /i "%CLEAN_APPS%"=="Y" (
     echo.
     echo [2/6] Офлайн-удаление предустановленных UWP-приложений и Recall из образа...
     set "YARO_MOUNT=%MOUNT_DIR%"
-    for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode CleanOfflineApps"`) do (
+    set "YARO_MODE=CleanOfflineApps"
+    for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command iex $env:YARO_PS_RUN`) do (
         if "%%A"=="INFO" echo   %%B
         if "%%A"=="COUNT" set "REMOVED_APPS=%%B"
     )
@@ -196,21 +210,25 @@ if %errorlevel% neq 0 (
     echo [ОШИБКА] Не удалось загрузить куст SYSTEM.
     goto :abort
 )
+set "SYS_LOADED=1"
 
 reg load HKLM\YARO_SOFT "%MOUNT_DIR%\Windows\System32\config\SOFTWARE" >nul
 if %errorlevel% neq 0 (
     echo [ОШИБКА] Не удалось загрузить куст SOFTWARE.
     goto :abort
 )
+set "SOFT_LOADED=1"
 
 :: 6. Определение активного ControlSet, разблокировка ACL SYSTEM и отключение Defender
 echo.
 echo [4/6] Снятие защиты ACL с системных ключей и отключение Defender...
 set "CONTROL_SET=ControlSet001"
-for /f "usebackq delims=" %%C in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$v=[Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\YARO_SYS\Select','Current',1); if($v){ 'ControlSet{0:D3}' -f [int]$v }else{ 'ControlSet001' }"`) do set "CONTROL_SET=%%C"
+set "YARO_CS_CMD=$v=[Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\YARO_SYS\Select','Current',1); if($v){ 'ControlSet{0:D3}' -f [int]$v }else{ 'ControlSet001' }"
+for /f "usebackq delims=" %%C in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command iex $env:YARO_CS_CMD`) do set "CONTROL_SET=%%C"
 set "YARO_SERVICES=%SERVICES%"
 set "YARO_CS=%CONTROL_SET%"
-"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode UnlockOffline"
+set "YARO_MODE=UnlockOffline"
+"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command iex $env:YARO_PS_RUN
 if %errorlevel% neq 0 (
     echo  [!] Предупреждение: часть прав ACL не удалось обновить автоматически.
 )
@@ -228,7 +246,7 @@ for %%S in (%SERVICES%) do (
         )
     )
 )
-reg query "HKLM\YARO_SYS\%CONTROL_SET%\Services\webthreatdefusersvc" /v "UserServiceFlags" >nul 2>&1 && call :setdw "HKLM\YARO_SYS\%CONTROL_SET%\Services\webthreatdefusersvc" UserServiceFlags 0
+reg query "HKLM\YARO_SYS\%CONTROL_SET%\Services\webthreatdefusersvc" >nul 2>&1 && call :setdw "HKLM\YARO_SYS\%CONTROL_SET%\Services\webthreatdefusersvc" UserServiceFlags 0
 
 :: Политики отключения антивируса и защиты реального времени
 call :setdw "HKLM\YARO_SOFT\Policies\Microsoft\Windows Defender" DisableAntiSpyware 1
@@ -292,10 +310,12 @@ call :unload HKLM\YARO_SYS || (
     echo [ОШИБКА] Куст SYSTEM занят другой программой и не выгружается.
     goto :abort
 )
+set "SYS_LOADED=0"
 call :unload HKLM\YARO_SOFT || (
     echo [ОШИБКА] Куст SOFTWARE занят другой программой и не выгружается.
     goto :abort
 )
+set "SOFT_LOADED=0"
 
 :: 8. Сохранение изменений и размонтирование WIM
 echo.
@@ -305,11 +325,12 @@ if %errorlevel% neq 0 (
     echo.
     echo [ОШИБКА] Не удалось сохранить изменения в образ. Откат монтирования...
     dism /Unmount-Wim /MountDir:"%MOUNT_DIR%" /Discard >nul 2>&1
-    rd /s /q "%MOUNT_DIR%" >nul 2>&1
+    if not errorlevel 1 rd /s /q "%MOUNT_DIR%" >nul 2>&1
     echo          Проверьте свободное место на диске и запустите скрипт снова.
     pause
     exit /b 1
 )
+set "WIM_MOUNTED=0"
 rd /s /q "%MOUNT_DIR%" >nul 2>&1
 
 if /i "%REPACK_WIM%"=="Y" (
@@ -317,7 +338,8 @@ if /i "%REPACK_WIM%"=="Y" (
     echo [*] Перепаковка и сжатие редакции Windows 11 Pro ^(dism /Export-Image^)...
     set "YARO_WIM=%WIM_PATH%"
     set "YARO_INDEX=%INDEX%"
-    for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode RepackWim"`) do (
+    set "YARO_MODE=RepackWim"
+    for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command iex $env:YARO_PS_RUN`) do (
         if "%%A"=="OK" (
             set "INDEX=1"
             echo  [+] %%B
@@ -369,11 +391,17 @@ exit /b 1
 
 :abort
 echo.
-echo  [*] Изменения НЕ сохранены. Образ размонтируется без записи...
-reg unload HKLM\YARO_SYS >nul 2>&1
-reg unload HKLM\YARO_SOFT >nul 2>&1
-dism /Unmount-Wim /MountDir:"%MOUNT_DIR%" /Discard >nul 2>&1
-rd /s /q "%MOUNT_DIR%" >nul 2>&1
+echo  [*] Изменения НЕ сохранены. Освобождение ресурсов текущего запуска...
+if "%SYS_LOADED%"=="1" reg unload HKLM\YARO_SYS >nul 2>&1
+if "%SOFT_LOADED%"=="1" reg unload HKLM\YARO_SOFT >nul 2>&1
+if "%WIM_MOUNTED%"=="1" (
+    dism /Unmount-Wim /MountDir:"%MOUNT_DIR%" /Discard >nul 2>&1
+    if errorlevel 1 (
+        echo  [!] Не удалось размонтировать "%MOUNT_DIR%" - каталог сохранён для ручной проверки.
+    ) else (
+        rd /s /q "%MOUNT_DIR%" >nul 2>&1
+    )
+)
 echo.
 pause
 exit /b 1
@@ -475,8 +503,9 @@ switch ($Mode) {
         $d = Get-WindowsImage -ImagePath $p -Index $i.ImageIndex -ErrorAction Stop
         $ver = $null
         try { $ver = [version]$d.Version } catch { }
-        $isWin11 = ($d.ImageName -like 'Windows 11*') -or ($ver -and $ver.Major -ge 10 -and $ver.Build -ge 22000)
-        if ($d.EditionId -eq 'Professional' -and $isWin11) {
+        $isClient = [string]::IsNullOrEmpty($d.InstallationType) -or ($d.InstallationType -eq 'Client')
+        $isWin11 = ($null -ne $ver -and $ver.Major -ge 10 -and $ver.Build -ge 22000)
+        if ($d.EditionId -eq 'Professional' -and $isClient -and $isWin11) {
           [Console]::Error.WriteLine("  [+] $($d.ImageName) - index $($d.ImageIndex), version $($d.Version)")
           "IDX|$($d.ImageIndex)"
           break
@@ -678,8 +707,8 @@ public static class YaroWimPriv {
       return
     }
     $oldBytes = (Get-Item -LiteralPath $wim).Length
-    $tmpExport = Join-Path $sysRoot 'Yaro_Export_Temp.wim'
-    if (Test-Path -LiteralPath $tmpExport) { Remove-Item -LiteralPath $tmpExport -Force -ErrorAction SilentlyContinue }
+    $runId = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+    $tmpExport = Join-Path $sysRoot "Yaro_Export_$runId.wim"
     try {
       & dism.exe /Export-Image "/SourceImageFile:$wim" "/SourceIndex:$idx" "/DestinationImageFile:$tmpExport" /Compress:max /CheckIntegrity *> $null
       if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmpExport -PathType Leaf)) {
@@ -697,17 +726,21 @@ public static class YaroWimPriv {
         "WARN|Носитель FAT32 не принимает файл >= 4 ГБ ($([math]::Round($newBytes/1MB)) МБ); исходный install.wim не тронут."
         return
       }
-      $staged = "$wim.yaro_tmp"
-      if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+      $staged = "$wim.yaro_tmp_$runId"
       if ($dstDrive.AvailableFreeSpace -ge ($newBytes + 128MB)) {
-        [IO.File]::Copy($tmpExport, $staged, $true)
+        [IO.File]::Copy($tmpExport, $staged, $false)
         if ((Get-Item -LiteralPath $staged).Length -ne $newBytes) {
           Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
           "WARN|Размер копии не совпал; исходный install.wim не тронут."
           return
         }
-        $backup = "$wim.yaro_bak"
-        if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
+        & dism.exe /Get-WimInfo "/WimFile:$staged" /Index:1 *> $null
+        if ($LASTEXITCODE -ne 0) {
+          Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+          "WARN|Копия на целевом диске не прошла проверку DISM (код $LASTEXITCODE); исходный install.wim не тронут."
+          return
+        }
+        $backup = "$wim.yaro_bak_$runId"
         [IO.File]::Move($wim, $backup)
         try {
           [IO.File]::Move($staged, $wim)

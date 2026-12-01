@@ -17,6 +17,15 @@ if %errorlevel% neq 0 (
 set "YARO_PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "YARO_PS=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
 
+"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$cv=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -EA Stop; $b=[int]$cv.CurrentBuild; if($cv.EditionID -ne 'Professional' -or $cv.InstallationType -ne 'Client' -or $b -lt 22000){ exit 1 }"
+if errorlevel 1 (
+    echo.
+    echo  [ОШИБКА] Скрипт предназначен только для Windows 11 Pro ^(EditionID=Professional, build ^>= 22000^).
+    echo.
+    pause
+    exit /b 1
+)
+
 echo.
 echo ============================================================================
 echo   ОТКЛЮЧЕНИЕ WINDOWS DEFENDER НА ЖИВОЙ WINDOWS 11
@@ -82,7 +91,7 @@ reg query "HKLM\SYSTEM\CurrentControlSet\Services\wscsvc" /v Start 2>nul | finds
         icacls "%SystemRoot%\System32\wscui.cpl" /deny "*S-1-1-0:(X)" /C >nul 2>&1
     )
 )
-reg query "HKLM\SYSTEM\CurrentControlSet\Services\webthreatdefusersvc" /v "UserServiceFlags" >nul 2>&1 && reg add "HKLM\SYSTEM\CurrentControlSet\Services\webthreatdefusersvc" /v "UserServiceFlags" /t REG_DWORD /d 0 /f >nul 2>&1
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\webthreatdefusersvc" >nul 2>&1 && reg add "HKLM\SYSTEM\CurrentControlSet\Services\webthreatdefusersvc" /v "UserServiceFlags" /t REG_DWORD /d 0 /f >nul 2>&1
 "%YARO_PS%" -NoProfile -Command "Get-Service 'webthreatdefusersvc*' -ErrorAction SilentlyContinue | Stop-Service -Force -ErrorAction SilentlyContinue" >nul 2>&1
 
 echo  [4/5] Удаление значка из автозагрузки и отключение задач Defender...

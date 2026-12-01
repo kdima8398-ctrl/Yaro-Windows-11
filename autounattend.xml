@@ -250,7 +250,7 @@ function Repair-YaroWindowsTemp([string]$Path = (Join-Path $env:SystemRoot 'Temp
 function Clear-YaroUserServiceTemplate([string]$Name) {
   $subkey = "SYSTEM\CurrentControlSet\Services\$Name"
   $props = Get-ItemProperty -LiteralPath "HKLM:\$subkey" -ErrorAction SilentlyContinue
-  if ($props -and $props.Start -eq 4 -and $props.UserServiceFlags -eq 3) {
+  if ($props -and $props.Start -eq 4 -and $props.UserServiceFlags -ne 0) {
     Set-YaroRegistryValue "HKLM\$subkey" 'UserServiceFlags' '0'
   }
 }
@@ -294,14 +294,16 @@ public static extern uint CallNtPowerInformation(int informationLevel, IntPtr in
 }
 
 # SYSTEM_POWER_CAPABILITIES (level 4, 76 bytes): byte[20] is AoAc (S0 Low Power Idle / Modern Standby).
+# If the WinAPI probe fails, return $true (safer Balanced fallback that preserves ASPM/USB sleep).
 function Test-YaroModernStandby {
   try {
     Initialize-YaroPowerInterop
     $caps = New-Object byte[] 76
     $status = [Yaro.PowerMode]::CallNtPowerInformation(4, [IntPtr]::Zero, 0, $caps, 76)
-    return ($status -eq 0 -and $caps[20] -ne 0)
+    if ($status -ne 0) { return $true }
+    return ($caps[20] -ne 0)
   } catch {
-    return $false
+    return $true
   }
 }
 
@@ -625,9 +627,11 @@ function Set-YaroUserSettings([string]$UserHive) {
 
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Search" 'SearchboxTaskbarMode' '0' 'REG_DWORD'
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Search" 'BingSearchEnabled' '0' 'REG_DWORD'
+  # WinTrust bit 0x200 (WTPF_IGNOREREVOKATION): 0 = publisher revocation check ON (0x23c00), 1 = OFF (0x23e00).
   $wtUserKey = "$UserHive\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing"
-  if ([Microsoft.Win32.Registry]::GetValue((Get-YaroRegistryPath $wtUserKey), 'State', $null) -eq 0x00023c00) {
-    Set-YaroRegistryValue $wtUserKey 'State' '0x00023e00' 'REG_DWORD'
+  $wtCur = [Microsoft.Win32.Registry]::GetValue((Get-YaroRegistryPath $wtUserKey), 'State', $null)
+  if ($wtCur -is [int] -and (($wtCur -band 0x200) -ne 0)) {
+    Set-YaroRegistryValue $wtUserKey 'State' ('0x{0:x8}' -f ($wtCur -band (-bnot 0x200))) 'REG_DWORD'
   }
 
   # Explorer: hide Home and Gallery from navigation pane (for current and new users)
@@ -869,7 +873,7 @@ if ($features['NetFx3'] -in 'Disabled', 'DisabledWithPayloadRemoved') {
 $disableSvcs = [System.Collections.Generic.List[string]]@(
   'DiagTrack', 'dmwappushservice', 'MapsBroker', 'RetailDemo', 'CDPSvc', 'CDPUserSvc',
   'TermService', 'PcaSvc', 'InventorySvc', 'TrkWks', 'DusmSvc', 'WerSvc',
-  'whesvc', 'lfsvc', 'SharedAccess', 'PhoneSvc', 'WalletService', 'PushToInstall', 'wuqisvc', 'lmhosts',
+  'whesvc', 'lfsvc', 'PhoneSvc', 'WalletService', 'PushToInstall', 'wuqisvc', 'lmhosts',
   'XblAuthManager', 'XblGameSave', 'XboxNetApiSvc', 'XboxGipSvc', 'GameInputSvc', 'xboxgip'
 )
 if ($DisableWindowsAI)   { $disableSvcs.Add('WSAIFabricSvc') }
@@ -884,7 +888,7 @@ if ($PauseUpdates)       { $disableSvcs.Add('UsoSvc') }
 if ($RemoveOneDrive)     { Svc 'CldFlt' 3 }
 
 foreach ($s in $disableSvcs) { Svc $s 4 }
-foreach ($s in 'RmSvc', 'IKEEXT') { Svc $s 3 }
+foreach ($s in 'RmSvc', 'IKEEXT', 'SharedAccess') { Svc $s 3 }
 Svc 'DPS' 2
 if ($Live) {
   foreach ($s in $disableSvcs) { & sc.exe stop $s *> $null }
@@ -967,7 +971,6 @@ if (-not $Live) {
 # Prevent Windows Update OOBE orchestrator from silently re-installing bloat apps
 foreach ($oobeTask in 'OutlookUpdate', 'DevHomeUpdate', 'CrossDeviceUpdate', 'TFLUpdate') {
   Set-YaroRegistryValue "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\UScheduler\$oobeTask" 'workCompleted' '1'
-  Set-YaroRegistryValue "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\UScheduler_Oobe\$oobeTask" 'workCompleted' '1'
   foreach ($oobeRoot in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\UScheduler_Oobe', 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\Orchestrator\UScheduler_Oobe') {
     $oobePath = "$oobeRoot\$oobeTask"
     if (Test-Path -LiteralPath $oobePath) { Remove-Item -LiteralPath $oobePath -Recurse -Force -ErrorAction SilentlyContinue }
@@ -1088,13 +1091,16 @@ Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 
 "== Registry: installers and drivers"
 foreach ($k in 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing',
                'HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing') {
-  if ([Microsoft.Win32.Registry]::GetValue((Get-YaroRegistryPath $k), 'State', $null) -eq 0x00023c00) {
+  $mState = [Microsoft.Win32.Registry]::GetValue((Get-YaroRegistryPath $k), 'State', $null)
+  if ($mState -is [int] -and ($mState -in 0x00023c00, 0x00023e00)) {
     Remove-YaroRegistryValue $k 'State'
   }
 }
+# WinTrust bit 0x200 (WTPF_IGNOREREVOKATION): clear it so publisher certificate revocation check stays enabled (0x23c00).
 $wtDef = 'HKU\.DEFAULT\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing'
-if ([Microsoft.Win32.Registry]::GetValue((Get-YaroRegistryPath $wtDef), 'State', $null) -eq 0x00023c00) {
-  Set-YaroRegistryValue $wtDef 'State' '0x00023e00'
+$wtDefVal = [Microsoft.Win32.Registry]::GetValue((Get-YaroRegistryPath $wtDef), 'State', $null)
+if ($wtDefVal -is [int] -and (($wtDefVal -band 0x200) -ne 0)) {
+  Set-YaroRegistryValue $wtDef 'State' ('0x{0:x8}' -f ($wtDefVal -band (-bnot 0x200))) 'REG_DWORD'
 }
 foreach ($k in 'HKLM\SOFTWARE\Microsoft\Cryptography\OID\EncodingType 0\CertDllCreateCertificateChainEngine\Config',
                'HKLM\SOFTWARE\WOW6432Node\Microsoft\Cryptography\OID\EncodingType 0\CertDllCreateCertificateChainEngine\Config',
@@ -1163,7 +1169,7 @@ if ($ArgonPerformance) {
   # turbo/thermal headroom for the game and lets 12-14th gen Intel move background work to E-cores.
   # Earlier Yaro versions turned it off, so the old value is removed.
   Remove-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' 'PowerThrottlingOff'
-  # MMCSS reserve for background tasks: Windows treats 0 as 10, so 10 is the lowest effective value.
+  # MMCSS reserve for background tasks: Windows treats values below 10 (including 0) as 20, so 10 is the lowest effective value.
   Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' 'SystemResponsiveness' '10'
   $mmcssGames = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games'
   Set-YaroRegistryValue $mmcssGames 'GPU Priority' '8'
@@ -1530,9 +1536,11 @@ try {
   }
   if ($Live -and $systemLockedTasks.Count -gt 0) {
     $listFile = Join-Path $LogDir 'pending-tasks.txt'
+    $resFile = Join-Path $LogDir 'pending-tasks-result.txt'
     $helperName = 'YaroDisableSystemTasks'
     try {
       [IO.File]::WriteAllLines($listFile, $systemLockedTasks, [Text.UTF8Encoding]::new($false))
+      Remove-Item -LiteralPath $resFile -Force -ErrorAction SilentlyContinue
       $td = $scheduler.NewTask(0)
       $td.Settings.DisallowStartIfOnBatteries = $false
       $td.Settings.StopIfGoingOnBatteries = $false
@@ -1540,30 +1548,45 @@ try {
       $td.Principal.RunLevel = 1
       $act = $td.Actions.Create(0)
       $act.Path = Join-Path $PSHOME 'powershell.exe'
-      $act.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder(''\'');Get-Content -LiteralPath ''' + $listFile.Replace("'", "''") + ''' -Encoding UTF8|ForEach-Object{try{$t=$f.GetTask($_);if($t.Enabled){$t.Enabled=$false}}catch{}}"'
+      $listEsc = $listFile.Replace("'", "''")
+      $resEsc = $resFile.Replace("'", "''")
+      $act.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder(''\'');$r=New-Object System.Collections.Generic.List[string];Get-Content -LiteralPath ''' + $listEsc + ''' -Encoding UTF8|ForEach-Object{try{$t=$f.GetTask($_);if($t.Enabled){$t.Enabled=$false};$st=if($f.GetTask($_).Enabled){''ENABLED''}else{''DISABLED''};$r.Add($_+''|''+$st)}catch{$r.Add($_+''|ERR'')}};[IO.File]::WriteAllLines(''' + $resEsc + ''',$r,[Text.UTF8Encoding]::new($false))"'
       $regTask = $folder.RegisterTaskDefinition($helperName, $td, 6, 'S-1-5-18', $null, 5)
       [void]$regTask.Run($null)
       for ($w = 0; $w -lt 50 -and $regTask.State -eq 4; $w++) { Start-Sleep -Milliseconds 200 }
+      $sysResults = @{}
+      if (Test-Path -LiteralPath $resFile -PathType Leaf) {
+        foreach ($line in (Get-Content -LiteralPath $resFile -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+          $parts = $line -split '\|', 2
+          if ($parts.Count -eq 2) { $sysResults[$parts[0]] = $parts[1] }
+        }
+      }
       $disabledCount = 0
+      $unknownCount = 0
       foreach ($p in $systemLockedTasks) {
-        $isEnabled = $false
-        try { $isEnabled = [bool]$folder.GetTask($p).Enabled } catch { }
-        if (-not $isEnabled) {
+        $state = if ($sysResults.ContainsKey($p)) { $sysResults[$p] } else { 'UNKNOWN' }
+        if ($state -eq 'UNKNOWN') {
+          try { $state = if ($folder.GetTask($p).Enabled) { 'ENABLED' } else { 'DISABLED' } } catch { $state = 'UNKNOWN' }
+        }
+        if ($state -eq 'DISABLED') {
           $disabledCount++
         } elseif ($p -in $quietTasks) {
           "  NOTE scheduled task $p is protected by Windows; left as is"
+        } elseif ($state -eq 'UNKNOWN') {
+          $unknownCount++
+          Write-YaroFailure "scheduled task $p status unavailable after SYSTEM pass"
         } else {
           Write-YaroFailure "scheduled task $p stayed enabled after SYSTEM pass"
         }
       }
-      if ($disabledCount -gt 0) {
-        "  disabled $disabledCount/$($systemLockedTasks.Count) SYSTEM-ACL scheduled tasks"
+      if ($disabledCount -gt 0 -or $unknownCount -gt 0) {
+        "  disabled $disabledCount/$($systemLockedTasks.Count) SYSTEM-ACL scheduled tasks (unknown: $unknownCount)"
       }
     } catch {
       "  NOTE could not disable SYSTEM-ACL tasks: $($_.Exception.Message)"
     } finally {
       try { $folder.DeleteTask($helperName, 0) } catch { }
-      Remove-Item -LiteralPath $listFile -Force -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath $listFile, $resFile -Force -ErrorAction SilentlyContinue
     }
   }
   $checkOneDriveTasks = Test-YaroOneDriveInactive

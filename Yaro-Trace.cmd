@@ -48,6 +48,7 @@ echo ===========================================================================
 echo.
 set "CHOICE="
 set /p "CHOICE=Выберите режим [0-5]: "
+if defined CHOICE set "CHOICE=%CHOICE:"=%"
 if "%CHOICE%"=="0" exit /b 0
 if "%CHOICE%"=="1" goto :preset_gaming
 if "%CHOICE%"=="2" goto :preset_audio
@@ -75,7 +76,8 @@ goto :run_trace
 :: Надёжное определение пути к Рабочему столу и временной метки без привязки к локали
 set "OUT_DIR="
 set "STAMP="
-for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$d=[Environment]::GetFolderPath('Desktop'); if(-not $d){$d=Join-Path $env:USERPROFILE 'Desktop'}; 'DIR|'+(Join-Path $d 'Yaro-Traces'); 'TS|'+(Get-Date -Format 'yyyyMMdd-HHmmss')"`) do (
+set "YARO_TRACE_CMD=$d=[Environment]::GetFolderPath('Desktop'); if(-not $d){$d=Join-Path $env:USERPROFILE 'Desktop'}; 'DIR|'+(Join-Path $d 'Yaro-Traces'); 'TS|'+(Get-Date -Format 'yyyyMMdd-HHmmss')"
+for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command iex $env:YARO_TRACE_CMD`) do (
     if "%%A"=="DIR" set "OUT_DIR=%%B"
     if "%%A"=="TS"  set "STAMP=%%B"
 )
@@ -125,6 +127,7 @@ call :find_wpa
 if not defined WPA_EXE goto :trace_no_wpa
 set "OPEN_NOW="
 set /p "OPEN_NOW=Открыть трейс в Windows Performance Analyzer (WPA) сейчас? (Y/N): "
+if defined OPEN_NOW set "OPEN_NOW=%OPEN_NOW:"=%"
 if /i "%OPEN_NOW%"=="Y" start "" "%WPA_EXE%" "%ETL_FILE%"
 echo.
 pause
@@ -153,6 +156,7 @@ echo      Официальный бесплатный пакет Microsoft Store
 echo.
 set "INST_WPA="
 set /p "INST_WPA=Установить официальный Microsoft WPA через winget? (Y/N): "
+if defined INST_WPA set "INST_WPA=%INST_WPA:"=%"
 if /i not "%INST_WPA%"=="Y" goto :menu
 where winget.exe >nul 2>&1
 if errorlevel 1 (

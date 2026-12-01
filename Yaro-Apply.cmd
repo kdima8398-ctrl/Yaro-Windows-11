@@ -7,6 +7,14 @@ set "YARO_LOGS=%SystemRoot%\Setup\Scripts\Yaro"
 set "YARO_USER_LOG=%LOCALAPPDATA%\Yaro\FirstLogon.log"
 
 title Yaro - apply settings
+"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$cv=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -EA Stop; $b=[int]$cv.CurrentBuild; if($cv.EditionID -ne 'Professional' -or $cv.InstallationType -ne 'Client' -or $b -lt 22000){ exit 1 }"
+if errorlevel 1 (
+  echo.
+  echo  [ERROR] Yaro supports Windows 11 Pro only ^(EditionID=Professional, Client, build ^>= 22000^).
+  echo.
+  pause
+  exit /b 1
+)
 echo.
 echo  Yaro will remove apps, change services and many Windows settings.
 echo  Close this window now if you have not read README.md.
