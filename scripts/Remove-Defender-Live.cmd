@@ -52,11 +52,15 @@ call :setdw "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protect
 call :setdw "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection" DisableIOAVProtection 1
 call :setdw "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Systray" HideSystray 1
 call :setdw "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Notifications" DisableNotifications 1
+call :setdw "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Notifications" DisableEnhancedNotifications 1
+call :setdw "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer" HideSCAHealth 1
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v HideSCAHealth /t REG_DWORD /d 1 /f >nul 2>&1
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.SecurityAndMaintenance" /v Enabled /t REG_DWORD /d 0 /f >nul 2>&1
 
 echo  [2/5] Снятие защиты ACL со служб Defender (wscsvc, SecurityHealthService)...
 set "SERVICES=WinDefend WdNisSvc Sense MDCoreSvc webthreatdefsvc webthreatdefusersvc wscsvc SecurityHealthService WdFilter WdBoot WdNisDrv"
 set "YARO_SERVICES=%SERVICES%"
-"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class P{[DllImport(\"advapi32.dll\")]public static extern bool OpenProcessToken(IntPtr h,uint a,out IntPtr t);[DllImport(\"advapi32.dll\",CharSet=CharSet.Unicode)]public static extern bool LookupPrivilegeValue(string s,string n,out L l);[DllImport(\"advapi32.dll\")]public static extern bool AdjustTokenPrivileges(IntPtr t,bool d,ref T tp,uint l,IntPtr p,IntPtr r);public struct L{public uint a;public int b;}public struct T{public uint c;public L l;public uint a;}public static void E(string n){IntPtr h;if(OpenProcessToken(System.Diagnostics.Process.GetCurrentProcess().Handle,0x28,out h)){T t=new T{c=1,a=2};if(LookupPrivilegeValue(null,n,out t.l))AdjustTokenPrivileges(h,false,ref t,0,IntPtr.Zero,IntPtr.Zero);}}}'; [P]::E('SeTakeOwnershipPrivilege'); [P]::E('SeRestorePrivilege'); $sid=[System.Security.Principal.SecurityIdentifier]'S-1-5-32-544'; $rule=New-Object System.Security.AccessControl.RegistryAccessRule($sid,[System.Security.AccessControl.RegistryRights]::FullControl,([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow); foreach($s in ($env:YARO_SERVICES -split '\s+'|?{$_})){$sub=\"SYSTEM\CurrentControlSet\Services\$s\"; try{$k1=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub,'ReadWriteSubTree','TakeOwnership'); if($k1){$o=$k1.GetAccessControl('Owner');$o.SetOwner($sid);$k1.SetAccessControl($o);$k1.Close()}; $k2=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub,'ReadWriteSubTree','ReadPermissions,ChangePermissions'); if($k2){$p=$k2.GetAccessControl('Access');$p.SetAccessRule($rule);$k2.SetAccessControl($p);$k2.Close()}}catch{}}" >nul 2>&1
+"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class P{[DllImport(\"advapi32.dll\")]public static extern bool OpenProcessToken(IntPtr h,uint a,out IntPtr t);[DllImport(\"advapi32.dll\",CharSet=CharSet.Unicode)]public static extern bool LookupPrivilegeValue(string s,string n,out L l);[DllImport(\"advapi32.dll\")]public static extern bool AdjustTokenPrivileges(IntPtr t,bool d,ref T tp,uint l,IntPtr p,IntPtr r);public struct L{public uint a;public int b;}public struct T{public uint c;public L l;public uint a;}public static void E(string n){IntPtr h;if(OpenProcessToken(System.Diagnostics.Process.GetCurrentProcess().Handle,0x28,out h)){T t=new T{c=1,a=2};if(LookupPrivilegeValue(null,n,out t.l))AdjustTokenPrivileges(h,false,ref t,0,IntPtr.Zero,IntPtr.Zero);}}}'; [P]::E('SeTakeOwnershipPrivilege'); [P]::E('SeRestorePrivilege'); $sid=[System.Security.Principal.SecurityIdentifier]'S-1-5-32-544'; $rule=New-Object System.Security.AccessControl.RegistryAccessRule($sid,[System.Security.AccessControl.RegistryRights]::FullControl,([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow); $keys=@($env:YARO_SERVICES -split '\s+'|?{$_}|%{\"SYSTEM\CurrentControlSet\Services\$_\"}) + @('SOFTWARE\Microsoft\Security Center','SOFTWARE\Microsoft\Windows\CurrentVersion\Security and Maintenance\Providers\COM\{E8433B72-5842-4d43-8645-BC2C35960837}'); foreach($sub in $keys){try{$k1=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub,'ReadWriteSubTree','TakeOwnership'); if($k1){$o=$k1.GetAccessControl('Owner');$o.SetOwner($sid);$k1.SetAccessControl($o);$k1.Close()}; $k2=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub,'ReadWriteSubTree','ReadPermissions,ChangePermissions'); if($k2){$p=$k2.GetAccessControl('Access');$p.SetAccessRule($rule);$k2.SetAccessControl($p);$k2.Close()}}catch{}}" >nul 2>&1
 
 echo  [3/5] Отключение системных служб и драйверов (включая MDCoreSvc и webthreatdef)...
 for %%S in (%SERVICES%) do (
@@ -64,6 +68,18 @@ for %%S in (%SERVICES%) do (
         reg add "HKLM\SYSTEM\CurrentControlSet\Services\%%S" /v "Start" /t REG_DWORD /d 4 /f >nul 2>&1
         sc config %%S start= disabled >nul 2>&1
         sc stop %%S >nul 2>&1
+    )
+)
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\wscsvc" /v Start 2>nul | findstr /r /c:"0x4$" >nul && (
+    reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Security and Maintenance\Providers\COM\{E8433B72-5842-4d43-8645-BC2C35960837}" /v Disabled /t REG_DWORD /d 1 /f >nul 2>&1
+    for %%F in (cval FirstRunDisabled AntiVirusDisableNotify FirewallDisableNotify UacDisableNotify AutoUpdateDisableNotify InternetSettingsDisableNotify) do (
+        reg add "HKLM\SOFTWARE\Microsoft\Security Center" /v %%F /t REG_DWORD /d 1 /f >nul 2>&1
+    )
+    if exist "%SystemRoot%\System32\wscui.cpl" (
+        takeown /F "%SystemRoot%\System32\wscui.cpl" /A >nul 2>&1
+        icacls "%SystemRoot%\System32\wscui.cpl" /remove:d *S-1-1-0 /C >nul 2>&1
+        icacls "%SystemRoot%\System32\wscui.cpl" /grant "*S-1-5-32-544:(F)" /C >nul 2>&1
+        icacls "%SystemRoot%\System32\wscui.cpl" /deny "*S-1-1-0:(X)" /C >nul 2>&1
     )
 )
 reg query "HKLM\SYSTEM\CurrentControlSet\Services\webthreatdefusersvc" /v "UserServiceFlags" >nul 2>&1 && reg add "HKLM\SYSTEM\CurrentControlSet\Services\webthreatdefusersvc" /v "UserServiceFlags" /t REG_DWORD /d 0 /f >nul 2>&1

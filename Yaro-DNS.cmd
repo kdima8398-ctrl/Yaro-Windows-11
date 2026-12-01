@@ -128,7 +128,6 @@ function Get-AdapterSnapshot([string]$GuidLower, [string]$Alias, [int]$IfIndex) 
     }
   }
 
-  $v6KeyPath = "SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\$GuidLower"
   return [pscustomobject]@{
     IfIndex    = $IfIndex
     Alias      = $Alias
@@ -515,11 +514,8 @@ function Apply-DnsSelection {
       }
     }
 
-    # 3. Apply IPv4 + IPv6 (when active IPv6 connectivity exists) DNS server addresses
-    Set-DnsClientServerAddress -InterfaceIndex $adapter.IfIndex -ServerAddresses $provider.IPv4 -ErrorAction Stop
-    if ($applyV6) {
-      Set-DnsClientServerAddress -InterfaceIndex $adapter.IfIndex -ServerAddresses $provider.IPv6 -ErrorAction Stop
-    }
+    # 3. Apply IPv4 + IPv6 (when active IPv6 connectivity exists) DNS server addresses in a single call
+    Set-DnsClientServerAddress -InterfaceIndex $adapter.IfIndex -ServerAddresses $allIps -ErrorAction Stop
 
     # 4. Apply per-interface DoH ("On (automatic template)" -> QWord DohFlags = 17, plus DohTemplate)
     foreach ($sub in 'Doh', 'Doh6') {

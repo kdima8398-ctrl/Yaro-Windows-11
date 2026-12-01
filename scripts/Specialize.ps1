@@ -28,6 +28,7 @@ if ($Live) {
 }
 
 . (Join-Path $PSScriptRoot 'YaroCommon.ps1')
+if ($null -eq $SetWallpaper) { $SetWallpaper = (-not $Live) }
 $ErrorActionPreference = 'Continue'
 function Svc([string]$Name, [int]$Start) {
   $subkey = "SYSTEM\CurrentControlSet\Services\$Name"
@@ -43,10 +44,10 @@ function Svc([string]$Name, [int]$Start) {
   if ($LASTEXITCODE -ne 0) { Write-YaroFailure "$Name start=$mode - $why sc.exe: $(($out | Out-String).Trim())" }
 }
 function Test-YaroOneDriveReportingTask($Task) {
-  if ($Task.TaskPath -ne '\' -or $Task.TaskName -notlike 'OneDrive Reporting Task-S-1-*') { return $false }
-  $actions = @($Task.Actions)
-  if ($actions.Count -ne 1 -or $actions[0].Arguments -ne '/reporting') { return $false }
-  $path = ([string]$actions[0].Execute).Trim('"')
+  if ($Task.Path -notlike '\OneDrive Reporting Task-S-1-*') { return $false }
+  $actions = @($Task.Definition.Actions)
+  if ($actions.Count -ne 1 -or $actions[0].Type -ne 0 -or $actions[0].Arguments -ne '/reporting') { return $false }
+  $path = ([string]$actions[0].Path).Trim('"')
   return ($path -like '*\Microsoft\OneDrive\OneDriveStandaloneUpdater.exe' -or
           $path -like '*\Microsoft OneDrive\OneDriveStandaloneUpdater.exe')
 }
@@ -84,22 +85,7 @@ if ($Live) {
 
 # ---------- 1. Store apps (removed for all users) ----------
 "== Apps"
-$Apps = @(
-  'Microsoft.GamingApp', 'Microsoft.GamingServices', 'Microsoft.XboxApp', 'Microsoft.Xbox.TCUI',
-  'Microsoft.XboxIdentityProvider', 'Microsoft.XboxGamingOverlay', 'Microsoft.XboxGameOverlay', 'Microsoft.XboxSpeechToTextOverlay',
-  'Microsoft.BingSearch', 'Microsoft.Copilot', 'Microsoft.Windows.Ai.Copilot.Provider',
-  'Microsoft.WidgetsPlatformRuntime', 'MicrosoftWindows.Client.WebExperience',
-  'Microsoft.WindowsMaps', 'Microsoft.MicrosoftStickyNotes', 'MicrosoftCorporationII.MicrosoftFamily',
-  'Microsoft.ZuneVideo', 'Microsoft.WindowsCamera', 'Microsoft.ApplicationCompatibilityEnhancements',
-  'Microsoft.WindowsAlarms', 'Microsoft.Getstarted', 'Microsoft.YourPhone', 'MSTeams', 'MicrosoftTeams',
-  'Clipchamp.Clipchamp', 'Microsoft.PowerAutomateDesktop', 'Microsoft.Windows.DevHome',
-  'Microsoft.WindowsFeedbackHub', 'Microsoft.MicrosoftSolitaireCollection', 'Microsoft.BingNews',
-  'Microsoft.BingWeather', 'MicrosoftWindows.CrossDevice', 'Microsoft.Edge.GameAssist',
-  'AppUp.IntelGraphicsControlPanel', 'Microsoft.549981C3F5F10', 'Microsoft.MicrosoftOfficeHub',
-  'Microsoft.OutlookForWindows', 'Microsoft.Todos', 'Microsoft.People', 'Microsoft.GetHelp',
-  'Microsoft.WindowsSoundRecorder', 'MicrosoftCorporationII.QuickAssist'
-)
-if ($RemoveIntelApp) { $Apps += 'AppUp.IntelGraphicsExperience' }
+$Apps = Get-YaroRemoveApps
 try {
   $provisioned = Get-AppxProvisionedPackage -Online -ErrorAction Stop
 } catch { Write-YaroFailure "provisioned app inventory: $($_.Exception.Message)" }
@@ -110,22 +96,7 @@ $provisioned | Where-Object { $_.DisplayName -in $Apps } | ForEach-Object {
   catch { Write-YaroFailure "remove provisioned $($package.DisplayName): $($_.Exception.Message)" }
 }
 if ($Live) {
-  $installedApps = $null
-  try { $installedApps = @(Get-AppxPackage -AllUsers -ErrorAction Stop | Where-Object { $_.Name -in $Apps }) }
-  catch { "  WARN app inventory unavailable; querying packages by name" }
-  foreach ($a in $Apps) {
-    $packages = if ($null -eq $installedApps) {
-      try { Get-AppxPackage -AllUsers -Name $a -ErrorAction Stop }
-      catch { Write-YaroFailure "query app $a - $($_.Exception.Message)" | Out-Host }
-    } else {
-      $installedApps.Where({ $_.Name -eq $a })
-    }
-    foreach ($package in $packages) {
-      "  remove installed $($package.Name)"
-      try { Remove-AppxPackage -AllUsers -Package $package.PackageFullName -ErrorAction Stop }
-      catch { Write-YaroFailure "remove $($package.Name): $($_.Exception.Message)" }
-    }
-  }
+  Remove-YaroInstalledApps -AllUsers
   Remove-YaroCoreAI $UserSid.Value
 }
 
@@ -133,7 +104,7 @@ if ($Live) {
 "== Capabilities"
 $Caps = @('Hello.Face*', 'Browser.InternetExplorer*', 'App.StepsRecorder*', 'MathRecognizer*',
           'Media.WindowsMediaPlayer*', 'Language.Handwriting*', 'Language.Speech*', 'Print.Fax.Scan*',
-          'OneCoreUAP.OneSync*', '*Wallpaper*', 'App.Support.QuickAssist*')
+          'OneCoreUAP.OneSync*', '*Wallpaper*', 'App.Support.QuickAssist*', 'VBSCRIPT*')
 if ($DisableDefender) { $Caps += 'Microsoft.Windows.Sense.Client*' }
 try {
   $capabilities = Get-WindowsCapability -Online -ErrorAction Stop
@@ -156,19 +127,26 @@ $capabilities | Where-Object {
 $disableFeatures = @('SMB1Protocol', 'MicrosoftWindowsPowerShellV2', 'MicrosoftWindowsPowerShellV2Root',
                      'Printing-XPSServices-Features', 'WorkFolders-Client', 'MSRDC-Infrastructure', 'MediaPlayback')
 if ($DisableWindowsAI) { $disableFeatures += 'Recall' }
+if ($DisableDefender)  { $disableFeatures += 'Windows-Defender-Default-Definitions' }
+if ($DisablePrinting)  { $disableFeatures += 'Printing-Foundation-Features', 'Printing-PrintToPDFServices-Features' }
 $features = @{}
 try {
   foreach ($feature in (Get-WindowsOptionalFeature -Online -ErrorAction Stop)) {
     $features[$feature.FeatureName] = $feature.State
   }
 } catch { Write-YaroFailure "optional feature inventory: $($_.Exception.Message)" }
-foreach ($name in $disableFeatures) {
-  if ($features[$name] -eq 'Enabled') {
-    "  disable $name"
-    try { Disable-WindowsOptionalFeature -Online -FeatureName $name -NoRestart -WarningAction SilentlyContinue -ErrorAction Stop | Out-Null }
-    catch {
-      if (Test-YaroPermanentPackageError $_) { "  NOTE feature $name is permanent on this Windows build; left as is" }
-      else { Write-YaroFailure "disable feature $name - $($_.Exception.Message)" }
+$enabledFeatures = @($disableFeatures | Where-Object { $features[$_] -eq 'Enabled' })
+if ($enabledFeatures.Count -gt 0) {
+  "  disable $($enabledFeatures -join ', ')"
+  try {
+    Disable-WindowsOptionalFeature -Online -FeatureName $enabledFeatures -NoRestart -WarningAction SilentlyContinue -ErrorAction Stop | Out-Null
+  } catch {
+    foreach ($name in $enabledFeatures) {
+      try { Disable-WindowsOptionalFeature -Online -FeatureName $name -NoRestart -WarningAction SilentlyContinue -ErrorAction Stop | Out-Null }
+      catch {
+        if (Test-YaroPermanentPackageError $_) { "  NOTE feature $name is permanent on this Windows build; left as is" }
+        else { Write-YaroFailure "disable feature $name - $($_.Exception.Message)" }
+      }
     }
   }
 }
@@ -200,7 +178,7 @@ if ($features['NetFx3'] -in 'Disabled', 'DisabledWithPayloadRemoved') {
 "== Services"
 $disableSvcs = [System.Collections.Generic.List[string]]@(
   'DiagTrack', 'dmwappushservice', 'MapsBroker', 'RetailDemo', 'CDPSvc', 'CDPUserSvc',
-  'TermService', 'PcaSvc', 'InventorySvc', 'TrkWks',
+  'TermService', 'PcaSvc', 'InventorySvc', 'TrkWks', 'DusmSvc', 'WerSvc',
   'whesvc', 'lfsvc', 'SharedAccess', 'PhoneSvc', 'WalletService', 'PushToInstall', 'wuqisvc', 'lmhosts',
   'XblAuthManager', 'XblGameSave', 'XboxNetApiSvc', 'XboxGipSvc', 'GameInputSvc', 'xboxgip'
 )
@@ -212,15 +190,15 @@ if ($RemoveOneDrive)     { $disableSvcs.AddRange([string[]]@('OneSyncSvc', 'Clou
 if ($DisableSearchIndex) { $disableSvcs.Add('WSearch') }
 if ($RemoveIntelApp)     { $disableSvcs.Add('igccservice') }
 if ($DebloatEdge)        { $disableSvcs.AddRange([string[]]@('edgeupdate', 'edgeupdatem')) }
-if ($PauseUpdates)       { Svc 'UsoSvc' 3 }
+if ($PauseUpdates)       { $disableSvcs.Add('UsoSvc') }
 if ($RemoveOneDrive)     { Svc 'CldFlt' 3 }
 
 foreach ($s in $disableSvcs) { Svc $s 4 }
-foreach ($s in 'WerSvc', 'RmSvc') { Svc $s 3 }
+foreach ($s in 'RmSvc', 'IKEEXT') { Svc $s 3 }
 Svc 'DPS' 2
 if ($Live) {
   foreach ($s in $disableSvcs) { & sc.exe stop $s *> $null }
-  if ($PauseUpdates) { & sc.exe stop UsoSvc *> $null }
+  & sc.exe stop IKEEXT *> $null
   if ($RemoveOneDrive) { & sc.exe stop CldFlt *> $null }
 }
 # A disabled per-user template still creates a service instance at each sign-in if UserServiceFlags is 3.
@@ -235,6 +213,7 @@ Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE' 'Dis
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE' 'HideOOBEUpdate' '1'
 if ($PauseUpdates) {
   $ux = 'HKLM\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
+  Set-YaroRegistryValue $ux 'FlightSettingsMaxPauseDays' '20000'
   Set-YaroRegistryValue $ux 'PauseUpdatesExpiryTime' '2077-01-01T00:00:00Z' 'REG_SZ'
   Set-YaroRegistryValue $ux 'PauseFeatureUpdatesStartTime' '2026-01-01T00:00:00Z' 'REG_SZ'
   Set-YaroRegistryValue $ux 'PauseFeatureUpdatesEndTime' '2077-01-01T00:00:00Z' 'REG_SZ'
@@ -255,6 +234,16 @@ Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System' 'EnableC
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableWindowsConsumerFeatures' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableConsumerAccountStateContent' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableCloudOptimizedContent' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableWindowsSpotlightFeatures' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableThirdPartySuggestions' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableTailoredExperiencesWithDiagnosticData' '1'
+$werPol = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
+Set-YaroRegistryValue $werPol 'Disabled' '1'
+Set-YaroRegistryValue $werPol 'DontShowUI' '1'
+Set-YaroRegistryValue $werPol 'DontSendAdditionalData' '1'
+Set-YaroRegistryValue $werPol 'LoggingDisabled' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting' 'Disabled' '1'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting' 'DontShowUI' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\PushToInstall' 'DisablePushToInstall' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\MRT' 'DontOfferThroughWUAU' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Teams' 'DisableInstallation' '1'
@@ -361,16 +350,21 @@ Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 
 # ---------- 7. Fast installers and drivers (no 2-minute CRL hangs) ----------
 "== Registry: installers and drivers"
 foreach ($k in 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing',
-               'HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing',
-               'HKU\.DEFAULT\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing') {
-  Set-YaroRegistryValue $k 'State' '0x00023c00'
+               'HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing') {
+  if ([Microsoft.Win32.Registry]::GetValue((Get-YaroRegistryPath $k), 'State', $null) -eq 0x00023c00) {
+    Remove-YaroRegistryValue $k 'State'
+  }
+}
+$wtDef = 'HKU\.DEFAULT\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing'
+if ([Microsoft.Win32.Registry]::GetValue((Get-YaroRegistryPath $wtDef), 'State', $null) -eq 0x00023c00) {
+  Set-YaroRegistryValue $wtDef 'State' '0x00023e00'
 }
 foreach ($k in 'HKLM\SOFTWARE\Microsoft\Cryptography\OID\EncodingType 0\CertDllCreateCertificateChainEngine\Config',
                'HKLM\SOFTWARE\WOW6432Node\Microsoft\Cryptography\OID\EncodingType 0\CertDllCreateCertificateChainEngine\Config',
                'HKLM\SOFTWARE\Policies\Microsoft\SystemCertificates\ChainEngine\Config',
                'HKLM\SOFTWARE\WOW6432Node\Policies\Microsoft\SystemCertificates\ChainEngine\Config') {
-  Set-YaroRegistryValue $k 'ChainUrlRetrievalTimeoutMilliseconds' '1000'
-  Set-YaroRegistryValue $k 'ChainRevAccumulativeUrlRetrievalTimeoutMilliseconds' '1500'
+  Set-YaroRegistryValue $k 'ChainUrlRetrievalTimeoutMilliseconds' '2500'
+  Set-YaroRegistryValue $k 'ChainRevAccumulativeUrlRetrievalTimeoutMilliseconds' '4000'
 }
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Installer' 'LimitSystemRestoreCheckpointing' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DriverSearching' 'DontSearchWindowsUpdate' '1'
@@ -389,7 +383,9 @@ Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control' 'SvcHostSplitThres
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control' 'WaitToKillServiceTimeout' '5000' 'REG_SZ'
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager' 'DisableWpbtExecution' '1'
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled' '0'
-Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' 'DisablePagingExecutive' '1'
+if ([Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management', 'DisablePagingExecutive', 0) -eq 1) {
+  Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' 'DisablePagingExecutive' '0'
+}
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\CrashControl' 'DisplayParameters' '1'
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\CrashControl' 'DisableEmoticon' '1'
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard' 'EnableVirtualizationBasedSecurity' '0'
@@ -399,6 +395,11 @@ Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\FileSystem' 'LongPa
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\ReserveManager' 'ShippedWithReserves' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' 'AllowDevelopmentWithoutDevLicense' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' 'NetworkThrottlingIndex' '0xffffffff'
+Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\FTH' 'Enabled' '0'
+if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\FTH\State') {
+  Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Microsoft\FTH\State' -Recurse -Force -ErrorAction SilentlyContinue
+  New-Item -Path 'HKLM:\SOFTWARE\Microsoft\FTH\State' -Force -ErrorAction SilentlyContinue | Out-Null
+}
 if ($PreferIPv4) {
   $tcpip6Key = 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters'
   $curComp = [Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters", 'DisabledComponents', 0)
@@ -412,6 +413,8 @@ if ($DisableHibernation) {
 }
 & fsutil.exe behavior set disablelastaccess 1 *> $null
 if ($LASTEXITCODE -ne 0) { Write-YaroFailure "set NTFS last-access behavior (exit $LASTEXITCODE)" }
+$ramGb = try { [math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB) } catch { 0 }
+if ($ramGb -ge 12) { & fsutil.exe behavior set memoryusage 2 *> $null }
 & dism.exe /Online /Set-ReservedStorageState /State:Disabled *> $null
 if ($LASTEXITCODE -notin 0, 3010) { Write-YaroFailure "disable reserved storage (DISM exit $LASTEXITCODE)" }
 [Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', '1', 'Machine')
@@ -431,14 +434,69 @@ if ($ArgonPerformance) {
   Set-YaroRegistryValue $mmcssGames 'SFIO Priority' 'High' 'REG_SZ'
   # Short, variable CPU quantums with high foreground priority boost (0x26)
   Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl' 'Win32PrioritySeparation' '0x26'
+  Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' 'GlobalTimerResolutionRequests' '1'
+  Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
+    Where-Object { $_.PSChildName -match '^\d{4}$' } |
+    ForEach-Object {
+      $nicProps = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
+      if (-not $nicProps) { return }
+      $nicKey = "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\$($_.PSChildName)"
+      foreach ($kw in '*PacketCoalescing', '*WakeOnMagicPacket', '*WakeOnPattern') {
+        if ($null -ne $nicProps.$kw -and [string]$nicProps.$kw -ne '0') {
+          Set-YaroRegistryValue $nicKey $kw '0' 'REG_SZ'
+        }
+      }
+    }
+  # Audio: prevent HDMI/DP/HDA idle sleep pops by zeroing PerformanceIdleTime
+  Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
+    Where-Object { $_.PSChildName -match '^\d{4}$' } |
+    ForEach-Object {
+      $pwrPath = Join-Path $_.PSPath 'PowerSettings'
+      if (Test-Path -LiteralPath $pwrPath -ErrorAction SilentlyContinue) {
+        $psProps = Get-ItemProperty -LiteralPath $pwrPath -Name 'PerformanceIdleTime' -ErrorAction SilentlyContinue
+        if ($psProps -and $null -ne $psProps.PerformanceIdleTime) {
+          try {
+            [Microsoft.Win32.Registry]::SetValue("HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}\$($_.PSChildName)\PowerSettings", 'PerformanceIdleTime', [byte[]]@(0,0,0,0), [Microsoft.Win32.RegistryValueKind]::Binary)
+          } catch { }
+        }
+      }
+    }
+  # USB: disable device-level power saving only on S3/desktop hosts (keep intact for S0 Modern Standby S0ix)
+  if (-not (Test-YaroModernStandby)) {
+    try {
+      Get-CimInstance -Namespace 'root\wmi' -ClassName 'MSPower_DeviceEnable' -ErrorAction Stop |
+        Where-Object { $_.InstanceName -like 'USB*' -and $_.Enable -eq $true } |
+        ForEach-Object {
+          try { Set-CimInstance -InputObject $_ -Property @{ Enable = $false } -ErrorAction Stop } catch { }
+        }
+    } catch { }
+  }
+  # Disable unused kernel ETW AutoLoggers (reduces NonPaged Pool and background tracing overhead)
+  $offLoggers = [System.Collections.Generic.List[string]]@(
+    'DiagLog', 'Diagtrack-Listener', 'WdiContextLog', 'Microsoft-Windows-Rdp-Graphics-RdpIdd-Trace'
+  )
+  if ($DisablePrinting) { $offLoggers.Add('SpoolerLogger') }
+  if ($DisableDefender) { $offLoggers.AddRange([string[]]@('DefenderApiLogger', 'DefenderAuditLogger')) }
+  foreach ($lg in $offLoggers) {
+    if (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\WMI\Autologger\$lg" -ErrorAction SilentlyContinue) {
+      Set-YaroRegistryValue "HKLM\SYSTEM\CurrentControlSet\Control\WMI\Autologger\$lg" 'Start' '0'
+      if ($Live) { & logman.exe stop $lg -ets *> $null }
+    }
+  }
+  # Wi-Fi: disable RSC (Receive Segment Coalescing) to reduce wireless latency jitter
+  try {
+    Get-NetAdapter -ErrorAction Stop | Where-Object { $_.NdisPhysicalMedium -eq 9 } | ForEach-Object {
+      Disable-NetAdapterRsc -Name $_.Name -IPv4 -IPv6 -ErrorAction SilentlyContinue
+    }
+  } catch { }
   & fsutil.exe 8dot3name set 1 *> $null
   if ($LASTEXITCODE -ne 0) { Write-YaroFailure "turn off 8.3 short names (exit $LASTEXITCODE)" }
 }
 if ($ForceMSI) {
-  "== MSI mode for GPU, NVMe and network adapters"
+  "== MSI mode for GPU, NVMe, USB, HD Audio and network adapters"
   try {
     Get-PnpDevice -PresentOnly -ErrorAction Stop |
-      Where-Object { $_.Class -in 'Display', 'SCSIAdapter', 'Net' -and $_.InstanceId -like 'PCI\*' } |
+      Where-Object { ($_.Class -in 'Display', 'SCSIAdapter', 'Net', 'USB' -or $_.Service -eq 'HDAudBus') -and $_.InstanceId -like 'PCI\*' } |
       ForEach-Object {
         $msi = "SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
         if (Test-Path -LiteralPath "HKLM:\$msi" -ErrorAction SilentlyContinue) {
@@ -460,6 +518,27 @@ try {
 # ---------- Windows Temp permissions (installers fail with errors 2503/2502 when broken) ----------
 "== Windows Temp permissions"
 Repair-YaroWindowsTemp
+
+# Disable Xbox Game Bar PresenceWriter DCOM activation (stops Event ID 10010 30s timeouts after removing Game Bar)
+$pwSubkey = 'SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Gaming.GameBar.PresenceServer.Internal.PresenceWriter'
+if (Test-Path -LiteralPath "HKLM:\$pwSubkey" -ErrorAction SilentlyContinue) {
+  if ((Get-ItemProperty -LiteralPath "HKLM:\$pwSubkey" -Name 'ActivationType' -ErrorAction SilentlyContinue).ActivationType -ne 0) {
+    try {
+      if (-not ('YaroPriv' -as [type])) {
+        Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class YaroPriv{[DllImport("advapi32.dll")]public static extern bool OpenProcessToken(IntPtr h,uint a,out IntPtr t);[DllImport("advapi32.dll",CharSet=CharSet.Unicode)]public static extern bool LookupPrivilegeValue(string s,string n,out L l);[DllImport("advapi32.dll")]public static extern bool AdjustTokenPrivileges(IntPtr t,bool d,ref T tp,uint l,IntPtr p,IntPtr r);public struct L{public uint a;public int b;}public struct T{public uint c;public L l;public uint a;}public static void E(string n){IntPtr h;if(OpenProcessToken(System.Diagnostics.Process.GetCurrentProcess().Handle,0x28,out h)){T t=new T{c=1,a=2};if(LookupPrivilegeValue(null,n,out t.l))AdjustTokenPrivileges(h,false,ref t,0,IntPtr.Zero,IntPtr.Zero);}}}' -ErrorAction SilentlyContinue
+      }
+      [YaroPriv]::E('SeTakeOwnershipPrivilege')
+      [YaroPriv]::E('SeRestorePrivilege')
+      $admSid = [System.Security.Principal.SecurityIdentifier]'S-1-5-32-544'
+      $admRule = New-Object System.Security.AccessControl.RegistryAccessRule($admSid, [System.Security.AccessControl.RegistryRights]::FullControl, ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit), [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)
+      $kOwn = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($pwSubkey, 'ReadWriteSubTree', 'TakeOwnership')
+      if ($kOwn) { $o = $kOwn.GetAccessControl('Owner'); $o.SetOwner($admSid); $kOwn.SetAccessControl($o); $kOwn.Close() }
+      $kPerm = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($pwSubkey, 'ReadWriteSubTree', 'ReadPermissions,ChangePermissions')
+      if ($kPerm) { $p = $kPerm.GetAccessControl('Access'); $p.SetAccessRule($admRule); $kPerm.SetAccessControl($p); $kPerm.Close() }
+      [Microsoft.Win32.Registry]::SetValue("HKEY_LOCAL_MACHINE\$pwSubkey", 'ActivationType', 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+    } catch { }
+  }
+}
 
 # ---------- 10. Security options ----------
 "== Security options"
@@ -488,11 +567,13 @@ if ($DisableDefender) {
   Set-YaroRegistryValue "$d\Spynet" 'SubmitSamplesConsent' '2'
   Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Systray' 'HideSystray' '1'
   Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Notifications' 'DisableNotifications' '1'
-  if ($Live) {
+  Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Notifications' 'DisableEnhancedNotifications' '1'
+  Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'HideSCAHealth' '1'
+  if (-not ('YaroPriv' -as [type])) {
     Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class YaroPriv{[DllImport("advapi32.dll")]public static extern bool OpenProcessToken(IntPtr h,uint a,out IntPtr t);[DllImport("advapi32.dll",CharSet=CharSet.Unicode)]public static extern bool LookupPrivilegeValue(string s,string n,out L l);[DllImport("advapi32.dll")]public static extern bool AdjustTokenPrivileges(IntPtr t,bool d,ref T tp,uint l,IntPtr p,IntPtr r);public struct L{public uint a;public int b;}public struct T{public uint c;public L l;public uint a;}public static void E(string n){IntPtr h;if(OpenProcessToken(System.Diagnostics.Process.GetCurrentProcess().Handle,0x28,out h)){T t=new T{c=1,a=2};if(LookupPrivilegeValue(null,n,out t.l))AdjustTokenPrivileges(h,false,ref t,0,IntPtr.Zero,IntPtr.Zero);}}}' -ErrorAction SilentlyContinue
-    [YaroPriv]::E('SeTakeOwnershipPrivilege')
-    [YaroPriv]::E('SeRestorePrivilege')
   }
+  [YaroPriv]::E('SeTakeOwnershipPrivilege')
+  [YaroPriv]::E('SeRestorePrivilege')
   # While Defender runs, Windows locks its services (even for SYSTEM during setup).
   $locked = @()
   # The Security tray icon is useless while Defender is off
@@ -522,6 +603,30 @@ if ($DisableDefender) {
     }
   }
   Clear-YaroUserServiceTemplate 'webthreatdefusersvc'
+  # Suppress recurring "Windows Security Center service can't be started" (wscui.cpl) popups whenever wscsvc is disabled.
+  if ((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\wscsvc' -Name Start -ErrorAction SilentlyContinue).Start -eq 4) {
+    foreach ($wscSub in 'SOFTWARE\Microsoft\Security Center', 'SOFTWARE\Microsoft\Windows\CurrentVersion\Security and Maintenance\Providers\COM\{E8433B72-5842-4d43-8645-BC2C35960837}') {
+      if (Test-Path -LiteralPath "HKLM:\$wscSub" -ErrorAction SilentlyContinue) {
+        try {
+          $k1 = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($wscSub, 'ReadWriteSubTree', 'TakeOwnership')
+          if ($k1) { $o = $k1.GetAccessControl('Owner'); $o.SetOwner($adminSid); $k1.SetAccessControl($o); $k1.Close() }
+          $k2 = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($wscSub, 'ReadWriteSubTree', 'ReadPermissions,ChangePermissions')
+          if ($k2) { $p = $k2.GetAccessControl('Access'); $p.SetAccessRule($fullRule); $k2.SetAccessControl($p); $k2.Close() }
+        } catch { }
+      }
+    }
+    Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Security and Maintenance\Providers\COM\{E8433B72-5842-4d43-8645-BC2C35960837}' 'Disabled' '1'
+    foreach ($scFlag in 'cval', 'FirstRunDisabled', 'AntiVirusDisableNotify', 'FirewallDisableNotify', 'UacDisableNotify', 'AutoUpdateDisableNotify', 'InternetSettingsDisableNotify') {
+      Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Security Center' $scFlag '1'
+    }
+    $wscCpl = Join-Path $env:SystemRoot 'System32\wscui.cpl'
+    if (Test-Path -LiteralPath $wscCpl -PathType Leaf) {
+      & takeown.exe /F $wscCpl /A *> $null
+      & icacls.exe $wscCpl /remove:d '*S-1-1-0' /C *> $null
+      & icacls.exe $wscCpl /grant '*S-1-5-32-544:(F)' /C *> $null
+      & icacls.exe $wscCpl /deny '*S-1-1-0:(X)' /C *> $null
+    }
+  }
   if ($locked) { "  NOTE Windows protects the Defender services ($($locked -join ', ')); they stay as they are" }
   # With Tamper Protection on, Defender ignores the policies above.
   $tamper = $null
@@ -587,9 +692,22 @@ try {
              '\Microsoft\Windows\Diagnosis\UnexpectedCodepath',
              '\Microsoft\Windows\Shell\FamilySafetyMonitor',
              '\Microsoft\Windows\Shell\FamilySafetyRefreshTask',
+             '\Microsoft\Windows\Shell\ThemesSyncedImageDownload',
              '\Microsoft\Windows\Maps\MapsToastTask',
+             '\Microsoft\Windows\Maps\MapsUpdateTask',
              '\Microsoft\Windows\RetailDemo\CleanupOfflineContent',
              '\Microsoft\Windows\Autochk\Proxy',
+             '\Microsoft\Windows\Chkdsk\ProactiveScan',
+             '\Microsoft\Windows\ApplicationData\appuriverifierdaily',
+             '\Microsoft\Windows\ApplicationData\appuriverifierinstall',
+             '\Microsoft\Windows\DUSM\dusmtask',
+             '\Microsoft\Windows\InstallService\ScanForUpdates',
+             '\Microsoft\Windows\InstallService\ScanForUpdatesAsUser',
+             '\Microsoft\Windows\InstallService\WakeUpAndContinueUpdates',
+             '\Microsoft\Windows\InstallService\WakeUpAndScanForUpdates',
+             '\Microsoft\Windows\WwanSvc\NotificationTask',
+             '\Microsoft\Windows\WwanSvc\OobeDiscovery',
+             '\Microsoft\Windows\Management\Provisioning\Cellular',
              '\Microsoft\Windows\Device Information\Device',
              '\Microsoft\Windows\Device Information\Device User',
              '\Microsoft\Windows\Sustainability\SustainabilityTelemetry',
@@ -620,19 +738,28 @@ try {
   if ($DisablePrinting) { $extraFolders += '\Microsoft\Windows\Printing' }
   if ($PauseUpdates) { $extraFolders += '\Microsoft\Windows\UpdateOrchestrator', '\Microsoft\Windows\WindowsUpdate', '\Microsoft\Windows\WaaSMedic' }
   if ($DisableSearchIndex) { $taskPaths = @($taskPaths) + '\Microsoft\Windows\Shell\IndexerAutomaticMaintenance' }
+  $systemLockedTasks = [System.Collections.Generic.List[string]]::new()
   foreach ($fPath in $extraFolders) {
     try {
       $subFolder = $scheduler.GetFolder($fPath)
       foreach ($t in $subFolder.GetTasks(1)) {
-        if ($t.Enabled) { $t.Enabled = $false }
+        if ($t.Enabled) {
+          try { $t.Enabled = $false }
+          catch {
+            if ($Live -and $_.Exception.GetBaseException().HResult -eq 0x80070005) { $systemLockedTasks.Add($t.Path) }
+          }
+        }
       }
     } catch { }
   }
   # Defender's own tasks only fail while Defender is off. Windows may protect them, so a refusal is just a note.
   $quietTasks = @()
   if ($DisableDefender) {
-    $quietTasks = 'Cache Maintenance', 'Cleanup', 'Scheduled Scan', 'Verification' |
-      ForEach-Object { "\Microsoft\Windows\Windows Defender\Windows Defender $_" }
+    $quietTasks = @(
+      ('Cache Maintenance', 'Cleanup', 'Scheduled Scan', 'Verification' |
+        ForEach-Object { "\Microsoft\Windows\Windows Defender\Windows Defender $_" })
+      '\Microsoft\Windows\ExploitGuard\ExploitGuard MDM policy Refresh'
+    )
   }
   $taskPaths = @($taskPaths) + $quietTasks
   foreach ($path in $taskPaths) {
@@ -644,39 +771,74 @@ try {
         $task.Enabled = $false
       }
     } catch {
+      $hr = $_.Exception.GetBaseException().HResult
       # A missing task or parent folder is normal across Windows editions.
-      if ($_.Exception.GetBaseException().HResult -notin 0x80070002, 0x80070003) {
-        if ($path -in $quietTasks) { "  NOTE scheduled task $path is protected by Windows; left as is" }
-        else { Write-YaroFailure "scheduled task $path - $($_.Exception.Message)" }
+      if ($hr -notin 0x80070002, 0x80070003) {
+        if ($Live -and $hr -eq 0x80070005 -and $path -ne '\USER_ESRV_SVC_QUEENCREEK') {
+          $systemLockedTasks.Add($path)
+        } elseif ($path -in $quietTasks) {
+          "  NOTE scheduled task $path is protected by Windows; left as is"
+        } else {
+          Write-YaroFailure "scheduled task $path - $($_.Exception.Message)"
+        }
       }
     }
   }
-  if ($DebloatEdge) {
+  if ($Live -and $systemLockedTasks.Count -gt 0) {
+    $listFile = Join-Path $LogDir 'pending-tasks.txt'
+    $helperName = 'YaroDisableSystemTasks'
+    try {
+      [IO.File]::WriteAllLines($listFile, $systemLockedTasks, [Text.UTF8Encoding]::new($false))
+      $td = $scheduler.NewTask(0)
+      $td.Settings.DisallowStartIfOnBatteries = $false
+      $td.Settings.StopIfGoingOnBatteries = $false
+      $td.Settings.ExecutionTimeLimit = 'PT1M'
+      $td.Principal.RunLevel = 1
+      $act = $td.Actions.Create(0)
+      $act.Path = Join-Path $PSHOME 'powershell.exe'
+      $act.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder(''\'');Get-Content -LiteralPath ''' + $listFile.Replace("'", "''") + ''' -Encoding UTF8|ForEach-Object{try{$t=$f.GetTask($_);if($t.Enabled){$t.Enabled=$false}}catch{}}"'
+      $regTask = $folder.RegisterTaskDefinition($helperName, $td, 6, 'S-1-5-18', $null, 5)
+      [void]$regTask.Run($null)
+      for ($w = 0; $w -lt 50 -and $regTask.State -eq 4; $w++) { Start-Sleep -Milliseconds 200 }
+      $disabledCount = 0
+      foreach ($p in $systemLockedTasks) {
+        $isEnabled = $false
+        try { $isEnabled = [bool]$folder.GetTask($p).Enabled } catch { }
+        if (-not $isEnabled) {
+          $disabledCount++
+        } elseif ($p -in $quietTasks) {
+          "  NOTE scheduled task $p is protected by Windows; left as is"
+        } else {
+          Write-YaroFailure "scheduled task $p stayed enabled after SYSTEM pass"
+        }
+      }
+      if ($disabledCount -gt 0) {
+        "  disabled $disabledCount/$($systemLockedTasks.Count) SYSTEM-ACL scheduled tasks"
+      }
+    } catch {
+      "  NOTE could not disable SYSTEM-ACL tasks: $($_.Exception.Message)"
+    } finally {
+      try { $folder.DeleteTask($helperName, 0) } catch { }
+      Remove-Item -LiteralPath $listFile -Force -ErrorAction SilentlyContinue
+    }
+  }
+  $checkOneDriveTasks = Test-YaroOneDriveInactive
+  if ($DebloatEdge -or $checkOneDriveTasks) {
     foreach ($t in $folder.GetTasks(1)) {
-      if ($t.Name -like 'MicrosoftEdgeUpdateTaskMachine*' -and $t.Enabled) {
+      if (-not $t.Enabled) { continue }
+      if ($DebloatEdge -and $t.Name -like 'MicrosoftEdgeUpdateTaskMachine*') {
         try { $t.Enabled = $false } catch { }
+      } elseif ($checkOneDriveTasks -and ($t.Name -like 'OneDrive Standalone Update Task*' -or ($t.Name -like 'OneDrive Reporting Task-S-1-*' -and (Test-YaroOneDriveReportingTask $t)))) {
+        try {
+          $t.Enabled = $false
+          "  disabled $($t.Name)"
+        } catch {
+          Write-YaroFailure "disable OneDrive task $($t.Name): $($_.Exception.Message)"
+        }
       }
     }
   }
 } catch { Write-YaroFailure "connect to Task Scheduler: $($_.Exception.Message)" }
-
-# The reporting task shares a binary with the updater. Match its action as well as its name.
-try {
-  if (Test-YaroOneDriveInactive) {
-    $tasks = @(Get-ScheduledTask -ErrorAction Stop |
-      Where-Object { $_.TaskPath -eq '\' -and ($_.TaskName -like 'OneDrive Reporting Task-S-1-*' -or $_.TaskName -like 'OneDrive Standalone Update Task*') })
-    foreach ($task in $tasks) {
-      if ($task.State -eq 'Disabled') { continue }
-      if ($task.TaskName -like 'OneDrive Reporting Task-*' -and -not (Test-YaroOneDriveReportingTask $task)) { continue }
-      try {
-        Disable-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null
-        "  disabled $($task.TaskName)"
-      } catch {
-        Write-YaroFailure "disable OneDrive task $($task.TaskName): $($_.Exception.Message)"
-      }
-    }
-  }
-} catch { Write-YaroFailure "check OneDrive reporting: $($_.Exception.Message)" }
 
 # ---------- 13. Wallpaper ----------
 if ($SetWallpaper) {
@@ -700,6 +862,9 @@ if ($SetWallpaper) {
     if ($Sw -ne $destination) { Copy-Item -LiteralPath $Sw -Destination $destination -Force -ErrorAction Stop }
     "  wallpaper: $Wp"
   } catch { Write-YaroFailure "wallpaper: $($_.Exception.Message)" }
+} elseif (-not $Live) {
+  $B64 = Join-Path $YaroLogDir 'yaro-wallpaper.b64'
+  if (Test-Path -LiteralPath $B64) { Remove-Item -LiteralPath $B64 -Force -ErrorAction SilentlyContinue }
 }
 
 # ---------- 14. Default user profile (applies to every new user) ----------

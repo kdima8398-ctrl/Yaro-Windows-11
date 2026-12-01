@@ -7,23 +7,25 @@ $SilentUAC          = $true   # admin programs elevate WITHOUT a confirmation wi
 $PauseUpdates       = $true   # Windows Update: no automatic installs, paused until 2077
 $DisablePrinting    = $true   # print spooler OFF (printers will not work)
 $DisableBtHandsFree = $true   # Bluetooth headset mic OFF (headphones stay in stereo in games)
-$DisableVPN         = $true   # RasMan/RasAuto OFF (built-in Windows VPN will not work)
-$SetWallpaper       = $false   # Yaro notebook wallpaper on the desktop of every user
-$ArgonPerformance   = $true   # Argon tweaks: Ultimate Performance plan + min CPU 5%, Game Mode on,
+$DisableVPN         = $false  # RasMan/RasAuto/SstpSvc OFF (built-in Windows VPN & PPPoE will not work)
+$SetWallpaper       = $null   # $null = auto (ON on clean USB setup, OFF on Yaro-Apply.cmd); or force $true / $false
+$ArgonPerformance   = $true   # Argon tweaks: Ultimate Performance + min CPU 5% (or Balanced + Best Performance
+                              #   on S0 Modern Standby laptops like Intel 11-15th gen / Ryzen 6000+), Game Mode on,
                               #   SystemResponsiveness 10 (lowest value Windows accepts), no 8.3 names.
                               #   Power throttling stays with Windows: background apps get less power, so the
-                              #   game keeps more turbo headroom and 12-14th gen Intel can use its E-cores.
+                              #   game keeps more turbo headroom and 12-15th gen Intel can use its E-cores.
                               #   Laptop battery lasts less.
 $DisableWindowsAI   = $true   # Remove Copilot / CoreAI, disable Recall feature and Notepad AI
 $DebloatEdge        = $true   # Disable Edge sidebar, shopping, rewards, recommendations and telemetry
 $RemoveOneDrive     = $true   # Uninstall OneDriveSetup + disable OneSyncSvc (also keeps sync policy off)
 $EnablePhotoViewer  = $true   # Register classic Windows Photo Viewer for .jpg/.png/.bmp/.gif/.ico
+$DisableTransparency = $true  # Window/taskbar Acrylic & Mica transparency OFF (snappier UI, lower iGPU/DWM load)
 $DisableBgApps      = $true   # Prevent Microsoft Store apps from running in the background
 $PreferIPv4         = $true   # Prefer IPv4 over IPv6 (DisabledComponents = 32) without disabling IPv6
 $DisableSearchIndex = $true   # Windows Search service (WSearch) OFF (disable if using Everything/etc.)
 $DisableHibernation = $false  # Full hibernation OFF (powercfg /h off; Fast Startup is always disabled)
 $RemoveIntelApp     = $false  # Remove Intel Graphics Command Center (AppUp.IntelGraphicsExperience + igccservice)
-$ForceMSI           = $false  # Argon MSI interrupts for GPU, NVMe and network (an unsuitable driver can break)
+$ForceMSI           = $false  # Argon MSI interrupts for GPU, NVMe, USB, HD Audio and network (an unsuitable driver can break)
 # -----------------------------------------------------------------------------
 
 $YaroLogDir = Join-Path $env:SystemRoot 'Setup\Scripts\Yaro'
@@ -150,6 +152,31 @@ function Set-YaroGraphicsDefaults([string]$UserHive) {
   }
 }
 
+function Initialize-YaroPowerInterop {
+  if (-not ('Yaro.PowerMode' -as [type])) {
+    Add-Type -Namespace Yaro -Name PowerMode -ErrorAction Stop -MemberDefinition @'
+[DllImport("powrprof.dll", ExactSpelling = true)]
+public static extern uint PowerReadACValueIndex(IntPtr root, ref Guid scheme, ref Guid subgroup, ref Guid setting, out uint index);
+[DllImport("powrprof.dll", ExactSpelling = true)]
+public static extern uint PowerSetUserConfiguredACPowerMode(ref Guid mode);
+[DllImport("powrprof.dll", ExactSpelling = true)]
+public static extern uint CallNtPowerInformation(int informationLevel, IntPtr inputBuffer, uint inputBufferSize, byte[] outputBuffer, uint outputBufferSize);
+'@
+  }
+}
+
+# SYSTEM_POWER_CAPABILITIES (level 4, 76 bytes): byte[20] is AoAc (S0 Low Power Idle / Modern Standby).
+function Test-YaroModernStandby {
+  try {
+    Initialize-YaroPowerInterop
+    $caps = New-Object byte[] 76
+    $status = [Yaro.PowerMode]::CallNtPowerInformation(4, [IntPtr]::Zero, 0, $caps, 76)
+    return ($status -eq 0 -and $caps[20] -ne 0)
+  } catch {
+    return $false
+  }
+}
+
 function Set-YaroAcPerformanceMode {
   $activeScheme = & powercfg.exe /getactivescheme 2>$null
   if ($LASTEXITCODE -ne 0 -or "$activeScheme" -notmatch '\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b') {
@@ -157,14 +184,7 @@ function Set-YaroAcPerformanceMode {
   }
   $scheme = [guid]$Matches[0]
   try {
-    if (-not ('Yaro.PowerMode' -as [type])) {
-      Add-Type -Namespace Yaro -Name PowerMode -ErrorAction Stop -MemberDefinition @'
-[DllImport("powrprof.dll", ExactSpelling = true)]
-public static extern uint PowerReadACValueIndex(IntPtr root, ref Guid scheme, ref Guid subgroup, ref Guid setting, out uint index);
-[DllImport("powrprof.dll", ExactSpelling = true)]
-public static extern uint PowerSetUserConfiguredACPowerMode(ref Guid mode);
-'@
-    }
+    Initialize-YaroPowerInterop
 
     # The power-mode selector applies only to Balanced and plans derived from it.
     $noSubgroup = [guid]'fea3413e-7e05-4911-9a71-700331f1c294'
@@ -184,9 +204,11 @@ public static extern uint PowerSetUserConfiguredACPowerMode(ref Guid mode);
 }
 
 function Set-YaroMachinePerformance {
-  # Argon activates Ultimate Performance; otherwise keep Balanced and request Best Performance on AC.
+  # Argon activates Ultimate Performance on S3/desktop hosts; on S0 Modern Standby laptops (Intel 11-15th gen /
+  # Ryzen 6000+) or when Argon is off, keep Balanced + Best Performance on AC and preserve ASPM/USB sleep for S0ix.
   $activeSchemeGuid = $null
-  if (-not $ArgonPerformance) {
+  $modernStandby = Test-YaroModernStandby
+  if (-not $ArgonPerformance -or $modernStandby) {
     $balanced = '381b4222-f694-41f0-9685-ff5bb260df2e'
     $modeSet = Set-YaroAcPerformanceMode
     if (-not $modeSet -and [bool]((& powercfg.exe /list 2>$null) -match $balanced)) {
@@ -195,10 +217,11 @@ function Set-YaroMachinePerformance {
     }
     $activeOut = (& powercfg.exe /getactivescheme 2>$null) -join ' '
     if ($activeOut -match '\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b') { $activeSchemeGuid = $Matches[0] }
+    $reason = if ($ArgonPerformance -and $modernStandby) { 'Modern Standby (S0) - ' } else { '' }
     if ($modeSet) {
-      "== Power mode: Balanced + Best Performance when plugged in"
+      "== Power mode: ${reason}Balanced + Best Performance when plugged in"
     } else {
-      "== Power mode: Balanced (Best Performance AC mode unavailable on this host)"
+      "== Power mode: ${reason}Balanced (Best Performance AC mode unavailable on this host)"
     }
   } else {
     "== Power plan: Ultimate Performance, min CPU 5%, EPP 25/50 AC/DC"
@@ -236,8 +259,12 @@ function Set-YaroMachinePerformance {
   }
   if ($activeSchemeGuid) {
     & powercfg.exe /setacvalueindex $activeSchemeGuid SUB_DISK DISKIDLE 0 *> $null
-    & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 *> $null
-    & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 d4e98f31-5ffe-4ce1-be31-1b38b384c009 0 *> $null
+    if (-not $modernStandby) {
+      & powercfg.exe /setacvalueindex $activeSchemeGuid SUB_DISK d639518a-e56d-4345-8af2-b9f32fb26109 0 *> $null
+      & powercfg.exe /setacvalueindex $activeSchemeGuid SUB_DISK fc7372b6-ab2d-43ee-8797-15e9841f2cca 0 *> $null
+      & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 *> $null
+      & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 d4e98f31-5ffe-4ce1-be31-1b38b384c009 0 *> $null
+    }
     & powercfg.exe /setactive $activeSchemeGuid *> $null
   }
 
@@ -343,6 +370,45 @@ function Uninstall-YaroOneDrive {
   }
 }
 
+function Get-YaroRemoveApps {
+  $apps = @(
+    'Microsoft.GamingApp', 'Microsoft.GamingServices', 'Microsoft.XboxApp', 'Microsoft.Xbox.TCUI',
+    'Microsoft.XboxIdentityProvider', 'Microsoft.XboxGamingOverlay', 'Microsoft.XboxGameOverlay', 'Microsoft.XboxSpeechToTextOverlay',
+    'Microsoft.BingSearch', 'Microsoft.Copilot', 'Microsoft.Windows.Ai.Copilot.Provider',
+    'Microsoft.WidgetsPlatformRuntime', 'MicrosoftWindows.Client.WebExperience',
+    'Microsoft.WindowsMaps', 'Microsoft.MicrosoftStickyNotes', 'MicrosoftCorporationII.MicrosoftFamily',
+    'Microsoft.ZuneVideo', 'Microsoft.WindowsCamera', 'Microsoft.ApplicationCompatibilityEnhancements',
+    'Microsoft.WindowsAlarms', 'Microsoft.Getstarted', 'Microsoft.YourPhone', 'MSTeams', 'MicrosoftTeams',
+    'Clipchamp.Clipchamp', 'Microsoft.PowerAutomateDesktop', 'Microsoft.Windows.DevHome',
+    'Microsoft.WindowsFeedbackHub', 'Microsoft.MicrosoftSolitaireCollection', 'Microsoft.BingNews',
+    'Microsoft.BingWeather', 'MicrosoftWindows.CrossDevice', 'Microsoft.Edge.GameAssist',
+    'AppUp.IntelGraphicsControlPanel', 'Microsoft.549981C3F5F10', 'Microsoft.MicrosoftOfficeHub',
+    'Microsoft.OutlookForWindows', 'Microsoft.Todos', 'Microsoft.People', 'Microsoft.GetHelp',
+    'Microsoft.WindowsSoundRecorder', 'MicrosoftCorporationII.QuickAssist'
+  )
+  if ($RemoveIntelApp) { $apps += 'AppUp.IntelGraphicsExperience' }
+  $apps
+}
+
+function Remove-YaroInstalledApps([switch]$AllUsers) {
+  $apps = Get-YaroRemoveApps
+  $scope = if ($AllUsers) { @{ AllUsers = $true } } else { @{} }
+  $packages = $null
+  try { $packages = @(Get-AppxPackage @scope -ErrorAction Stop | Where-Object { $_.Name -in $apps }) }
+  catch { "  WARN app inventory unavailable; querying packages by name" }
+  if ($null -eq $packages) {
+    $packages = foreach ($a in $apps) {
+      try { Get-AppxPackage @scope -Name $a -ErrorAction Stop }
+      catch { Write-YaroFailure "query app $a - $($_.Exception.Message)" | Out-Host }
+    }
+  }
+  foreach ($package in $packages) {
+    if ($AllUsers) { "  remove installed $($package.Name)" }
+    try { Remove-AppxPackage @scope -Package $package.PackageFullName -ErrorAction Stop }
+    catch { Write-YaroFailure "remove $($package.Name): $($_.Exception.Message)" }
+  }
+}
+
 function Remove-YaroCoreAI([string]$UserSidValue) {
   if (-not $DisableWindowsAI) { return }
   try {
@@ -375,6 +441,13 @@ function Remove-YaroCoreAI([string]$UserSidValue) {
 
 function Set-YaroUserPolicies([string]$UserHive) {
   Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\Explorer" 'DisableSearchBoxSuggestions' '1' 'REG_DWORD'
+  Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\CloudContent" 'DisableWindowsSpotlightFeatures' '1' 'REG_DWORD'
+  Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\CloudContent" 'DisableSpotlightCollectionOnDesktop' '1' 'REG_DWORD'
+  Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\CloudContent" 'DisableThirdPartySuggestions' '1' 'REG_DWORD'
+  Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\CloudContent" 'DisableTailoredExperiencesWithDiagnosticData' '1' 'REG_DWORD'
+  if ($DisableDefender) {
+    Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" 'HideSCAHealth' '1' 'REG_DWORD'
+  }
   if ($DisableWindowsAI) {
     Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\WindowsCopilot" 'TurnOffWindowsCopilot' '1' 'REG_DWORD'
     Set-YaroRegistryValue "$UserHive\Software\Policies\Microsoft\Windows\WindowsAI" 'DisableAIDataAnalysis' '1' 'REG_DWORD'
@@ -403,6 +476,9 @@ function Set-YaroUserSettings([string]$UserHive) {
   Set-YaroGraphicsDefaults $UserHive
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" 'AppsUseLightTheme' '0' 'REG_DWORD'
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" 'SystemUsesLightTheme' '0' 'REG_DWORD'
+  if ($DisableTransparency) {
+    Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" 'EnableTransparency' '0' 'REG_DWORD'
+  }
 
   $adv = "$UserHive\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
   Set-YaroRegistryValue $adv 'SeparateProcess' '1' 'REG_DWORD'
@@ -420,7 +496,10 @@ function Set-YaroUserSettings([string]$UserHive) {
 
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Search" 'SearchboxTaskbarMode' '0' 'REG_DWORD'
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Search" 'BingSearchEnabled' '0' 'REG_DWORD'
-  Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing" 'State' '0x00023c00' 'REG_DWORD'
+  $wtUserKey = "$UserHive\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing"
+  if ([Microsoft.Win32.Registry]::GetValue((Get-YaroRegistryPath $wtUserKey), 'State', $null) -eq 0x00023c00) {
+    Set-YaroRegistryValue $wtUserKey 'State' '0x00023e00' 'REG_DWORD'
+  }
 
   # Explorer: hide Home and Gallery from navigation pane (for current and new users)
   Set-YaroRegistryValue "$UserHive\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}" 'System.IsPinnedToNameSpaceTree' '0' 'REG_DWORD'
@@ -459,15 +538,19 @@ function Set-YaroUserSettings([string]$UserHive) {
   # Fewer background notifications: "Suggested" toasts and account notifications in Settings
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested" 'Enabled' '0' 'REG_DWORD'
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\SystemSettings\AccountNotifications" 'EnableAccountNotifications' '0' 'REG_DWORD'
+  if ($DisableDefender) {
+    Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.SecurityAndMaintenance" 'Enabled' '0' 'REG_DWORD'
+  }
 
   if ($DisableBgApps) {
     Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications" 'GlobalUserDisabled' '1' 'REG_DWORD'
   }
 
-  # Cloud content / suggestions / silent app installs
+  # Cloud content / suggestions / lock-screen Spotlight / silent app installs
   $cdm = "$UserHive\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"
   foreach ($val in 'ContentDeliveryAllowed', 'OemPreInstalledAppsEnabled', 'PreInstalledAppsEnabled',
-                   'PreInstalledAppsEverEnabled', 'SilentInstalledAppsEnabled', 'SoftLandingEnabled',
+                   'PreInstalledAppsEverEnabled', 'RotatingLockScreenEnabled', 'RotatingLockScreenOverlayEnabled',
+                   'SilentInstalledAppsEnabled', 'SoftLandingEnabled',
                    'SystemPaneSuggestionsEnabled', 'FeatureManagementEnabled', 'SubscribedContentEnabled',
                    'SubscribedContent-310093Enabled', 'SubscribedContent-338387Enabled', 'SubscribedContent-338388Enabled',
                    'SubscribedContent-338389Enabled', 'SubscribedContent-338393Enabled',

@@ -8,6 +8,7 @@ param([switch]$Setup)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'YaroCommon.ps1')
+if ($null -eq $SetWallpaper) { $SetWallpaper = [bool]$Setup }
 $ErrorActionPreference = 'Continue'
 $LogDir = if ($Setup) { $YaroLogDir } else { Join-Path $env:LOCALAPPDATA 'Yaro' }
 New-Item -ItemType Directory -Force -Path $LogDir -ErrorAction Stop | Out-Null
@@ -36,37 +37,7 @@ if ($Setup) {
 Remove-YaroOneDriveStartup 'HKCU'
 
 "== Leftover apps of the current user"
-$apps = @(
-  'Microsoft.GamingApp', 'Microsoft.GamingServices', 'Microsoft.XboxApp', 'Microsoft.Xbox.TCUI',
-  'Microsoft.XboxIdentityProvider', 'Microsoft.XboxGamingOverlay', 'Microsoft.XboxSpeechToTextOverlay',
-  'Microsoft.BingSearch', 'Microsoft.Copilot', 'Microsoft.Windows.Ai.Copilot.Provider',
-  'Microsoft.WidgetsPlatformRuntime', 'MicrosoftWindows.Client.WebExperience',
-  'Microsoft.WindowsMaps', 'Microsoft.MicrosoftStickyNotes', 'MicrosoftCorporationII.MicrosoftFamily',
-  'Microsoft.ZuneVideo', 'Microsoft.WindowsCamera', 'Microsoft.ApplicationCompatibilityEnhancements',
-  'Microsoft.WindowsAlarms', 'Microsoft.Getstarted', 'Microsoft.YourPhone', 'MSTeams', 'MicrosoftTeams',
-  'Clipchamp.Clipchamp', 'Microsoft.PowerAutomateDesktop', 'Microsoft.Windows.DevHome',
-  'Microsoft.WindowsFeedbackHub', 'Microsoft.MicrosoftSolitaireCollection', 'Microsoft.BingNews',
-  'Microsoft.BingWeather', 'MicrosoftWindows.CrossDevice', 'Microsoft.Edge.GameAssist',
-  'AppUp.IntelGraphicsControlPanel', 'Microsoft.549981C3F5F10', 'Microsoft.MicrosoftOfficeHub',
-  'Microsoft.OutlookForWindows', 'Microsoft.Todos', 'Microsoft.People', 'Microsoft.GetHelp',
-  'Microsoft.WindowsSoundRecorder', 'MicrosoftCorporationII.QuickAssist'
-)
-if ($RemoveIntelApp) { $apps += 'AppUp.IntelGraphicsExperience' }
-$installedApps = $null
-try { $installedApps = @(Get-AppxPackage -ErrorAction Stop | Where-Object { $_.Name -in $apps }) }
-catch { "  WARN app inventory unavailable; querying packages by name" }
-foreach ($a in $apps) {
-  $packages = if ($null -eq $installedApps) {
-    try { Get-AppxPackage -Name $a -ErrorAction Stop }
-    catch { Write-YaroFailure "query app $a - $($_.Exception.Message)" | Out-Host }
-  } else {
-    $installedApps.Where({ $_.Name -eq $a })
-  }
-  foreach ($package in $packages) {
-    try { Remove-AppxPackage -Package $package.PackageFullName -ErrorAction Stop }
-    catch { Write-YaroFailure "remove $($package.Name): $($_.Exception.Message)" }
-  }
-}
+Remove-YaroInstalledApps
 
 "== Wallpaper"
 $Sw = Join-Path $PSScriptRoot 'SetWallpaper.ps1'

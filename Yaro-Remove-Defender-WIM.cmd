@@ -135,6 +135,11 @@ if /i not "%CONFIRM%"=="Y" (
     exit /b 0
 )
 
+set "CLEAN_APPS="
+set /p "CLEAN_APPS=Удалить также 40+ встроенных UWP-приложений (Copilot, Teams, Xbox, Clipchamp) офлайн? (Y/N): "
+set "REPACK_WIM="
+set /p "REPACK_WIM=Перепаковать install.wim в конце (оставить только Pro и сжать размер образа)? (Y/N): "
+
 :: 3. Создание папки монтирования
 set "MOUNT_DIR=%SystemDrive%\Yaro_Wim_Mount"
 if exist "%MOUNT_DIR%" (
@@ -146,7 +151,7 @@ mkdir "%MOUNT_DIR%"
 
 :: 4. Монтирование WIM
 echo.
-echo [1/5] Монтирование образа Windows (это займет 1-3 минуты)...
+echo [1/6] Монтирование образа Windows (это займет 1-3 минуты)...
 dism /Mount-Wim /WimFile:"%WIM_PATH%" /Index:%INDEX% /MountDir:"%MOUNT_DIR%"
 if %errorlevel% neq 0 (
     echo.
@@ -156,9 +161,24 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
+:: 4b. Опциональная офлайн-очистка UWP и Recall ДО загрузки кустов реестра (иначе DISM получит занятый куст)
+set "REMOVED_APPS=0"
+if /i "%CLEAN_APPS%"=="Y" (
+    echo.
+    echo [2/6] Офлайн-удаление предустановленных UWP-приложений и Recall из образа...
+    set "YARO_MOUNT=%MOUNT_DIR%"
+    for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode CleanOfflineApps"`) do (
+        if "%%A"=="INFO" echo   %%B
+        if "%%A"=="COUNT" set "REMOVED_APPS=%%B"
+    )
+) else (
+    echo.
+    echo [2/6] Офлайн-удаление UWP пропущено ^(выбрано N^).
+)
+
 :: 5. Загрузка офлайн-кустов реестра
 echo.
-echo [2/5] Загрузка реестра смонтированного образа...
+echo [3/6] Загрузка реестра смонтированного образа...
 reg load HKLM\YARO_SYS "%MOUNT_DIR%\Windows\System32\config\SYSTEM" >nul
 if %errorlevel% neq 0 (
     echo [ОШИБКА] Не удалось загрузить куст SYSTEM.
@@ -173,7 +193,7 @@ if %errorlevel% neq 0 (
 
 :: 6. Определение активного ControlSet, разблокировка ACL SYSTEM и отключение Defender
 echo.
-echo [3/5] Снятие защиты ACL с системных ключей и отключение Defender...
+echo [4/6] Снятие защиты ACL с системных ключей и отключение Defender...
 set "CONTROL_SET=ControlSet001"
 for /f "usebackq delims=" %%C in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$v=[Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\YARO_SYS\Select','Current',1); if($v){ 'ControlSet{0:D3}' -f [int]$v }else{ 'ControlSet001' }"`) do set "CONTROL_SET=%%C"
 set "YARO_SERVICES=%SERVICES%"
@@ -211,11 +231,25 @@ call :setdw "HKLM\YARO_SOFT\Policies\Microsoft\Windows Defender\Real-Time Protec
 call :setdw "HKLM\YARO_SOFT\Policies\Microsoft\Windows Defender\Spynet" SpynetReporting 0
 call :setdw "HKLM\YARO_SOFT\Policies\Microsoft\Windows Defender\Spynet" SubmitSamplesConsent 2
 
-:: Отключение значка безопасности и уведомлений
+:: Отключение значка безопасности и уведомлений (включая защиту от 5-минутного окна wscui.cpl)
 call :setdw "HKLM\YARO_SOFT\Policies\Microsoft\Windows Defender Security Center\Systray" HideSystray 1
 call :setdw "HKLM\YARO_SOFT\Policies\Microsoft\Windows Defender Security Center\Notifications" DisableNotifications 1
+call :setdw "HKLM\YARO_SOFT\Policies\Microsoft\Windows Defender Security Center\Notifications" DisableEnhancedNotifications 1
+call :setdw "HKLM\YARO_SOFT\Microsoft\Windows\CurrentVersion\Policies\Explorer" HideSCAHealth 1
+reg add "HKLM\YARO_SOFT\Microsoft\Windows\CurrentVersion\Security and Maintenance\Providers\COM\{E8433B72-5842-4d43-8645-BC2C35960837}" /v Disabled /t REG_DWORD /d 1 /f >nul 2>&1
+for %%F in (cval FirstRunDisabled AntiVirusDisableNotify FirewallDisableNotify UacDisableNotify AutoUpdateDisableNotify InternetSettingsDisableNotify) do (
+    reg add "HKLM\YARO_SOFT\Microsoft\Security Center" /v %%F /t REG_DWORD /d 1 /f >nul 2>&1
+)
 reg query "HKLM\YARO_SOFT\Microsoft\Windows Defender\UX Configuration" >nul 2>&1 && call :setdw "HKLM\YARO_SOFT\Microsoft\Windows Defender\UX Configuration" Notification_Suppress 1
 reg delete "HKLM\YARO_SOFT\Microsoft\Windows\CurrentVersion\Run" /v "SecurityHealth" /f >nul 2>&1
+reg query "HKLM\YARO_SYS\%CONTROL_SET%\Services\wscsvc" /v Start 2>nul | findstr /r /c:"0x4$" >nul && (
+    if exist "%MOUNT_DIR%\Windows\System32\wscui.cpl" (
+        takeown /F "%MOUNT_DIR%\Windows\System32\wscui.cpl" /A >nul 2>&1
+        icacls "%MOUNT_DIR%\Windows\System32\wscui.cpl" /remove:d *S-1-1-0 /C >nul 2>&1
+        icacls "%MOUNT_DIR%\Windows\System32\wscui.cpl" /grant "*S-1-5-32-544:(F)" /C >nul 2>&1
+        icacls "%MOUNT_DIR%\Windows\System32\wscui.cpl" /deny "*S-1-1-0:(X)" /C >nul 2>&1
+    )
+)
 
 :: Отключение Tamper Protection в настройках характеристик
 call :setdw "HKLM\YARO_SOFT\Microsoft\Windows Defender\Features" TamperProtection 0
@@ -241,7 +275,7 @@ reg query "HKLM\YARO_SOFT\Microsoft\Windows Defender\Features" /v TamperProtecti
 
 :: 7. Выгрузка кустов. Если куст не выгружается, изменения нельзя сохранить безопасно.
 echo.
-echo [4/5] Сохранение и выгрузка веток реестра...
+echo [5/6] Сохранение и выгрузка веток реестра...
 call :unload HKLM\YARO_SYS || (
     echo [ОШИБКА] Куст SYSTEM занят другой программой и не выгружается.
     goto :abort
@@ -253,7 +287,7 @@ call :unload HKLM\YARO_SOFT || (
 
 :: 8. Сохранение изменений и размонтирование WIM
 echo.
-echo [5/5] Сохранение изменений в install.wim...
+echo [6/6] Сохранение изменений в install.wim...
 dism /Unmount-Wim /MountDir:"%MOUNT_DIR%" /Commit
 if %errorlevel% neq 0 (
     echo.
@@ -266,11 +300,26 @@ if %errorlevel% neq 0 (
 )
 rd /s /q "%MOUNT_DIR%" >nul 2>&1
 
+if /i "%REPACK_WIM%"=="Y" (
+    echo.
+    echo [*] Перепаковка и сжатие редакции Windows 11 Pro ^(dism /Export-Image^)...
+    set "YARO_WIM=%WIM_PATH%"
+    set "YARO_INDEX=%INDEX%"
+    for /f "usebackq tokens=1,* delims=|" %%A in (`"%YARO_PS%" -NoProfile -ExecutionPolicy Bypass -Command "$c=((Get-Content -LiteralPath $env:YARO_SELF -Raw -Encoding UTF8) -split '(?m)^:: __YARO_PS_START__\r?$',2)[1]; & ([scriptblock]::Create($c)) -Mode RepackWim"`) do (
+        if "%%A"=="OK" (
+            set "INDEX=1"
+            echo  [+] %%B
+        )
+        if "%%A"=="WARN" echo  [!] %%B
+    )
+)
+
 :: 9. Честный итог
 echo.
 echo ============================================================================
 if not defined LEFT if "%FAILS%"=="0" (
     echo   ГОТОВО! Windows 11 Pro, индекс %INDEX%: отключено служб и драйверов: %OFF%.
+    if /i "%CLEAN_APPS%"=="Y" echo   Офлайн удалено предустановленных UWP-пакетов: %REMOVED_APPS%.
     echo   TamperProtection = 0 и все политики Defender записаны без ошибок.
     echo   Образ можно использовать для чистой установки.
     if defined ABSENT echo   В этой сборке Windows нет служб:%ABSENT%
@@ -319,7 +368,7 @@ exit /b 1
 :: __YARO_PS_START__
 param(
   [Parameter(Mandatory)]
-  [ValidateSet('FindWim', 'ResolveInput', 'GetProIndex', 'UnlockOffline')]
+  [ValidateSet('FindWim', 'ResolveInput', 'GetProIndex', 'CleanOfflineApps', 'UnlockOffline', 'RepackWim')]
   [string]$Mode
 )
 
@@ -423,6 +472,56 @@ switch ($Mode) {
     } catch {
       "ERR|$($_.Exception.Message)"
     }
+    return
+  }
+
+  'CleanOfflineApps' {
+    $mount = $env:YARO_MOUNT
+    if (-not $mount -or -not (Test-Path -LiteralPath $mount -PathType Container)) { "COUNT|0"; return }
+    $commonPath = Join-Path (Split-Path -Parent $env:YARO_SELF) 'scripts\YaroCommon.ps1'
+    $apps = if (Test-Path -LiteralPath $commonPath -PathType Leaf) {
+      . $commonPath
+      Get-YaroRemoveApps
+    } else {
+      @(
+        'Microsoft.GamingApp', 'Microsoft.GamingServices', 'Microsoft.XboxApp', 'Microsoft.Xbox.TCUI',
+        'Microsoft.XboxIdentityProvider', 'Microsoft.XboxGamingOverlay', 'Microsoft.XboxGameOverlay', 'Microsoft.XboxSpeechToTextOverlay',
+        'Microsoft.BingSearch', 'Microsoft.Copilot', 'Microsoft.Windows.Ai.Copilot.Provider',
+        'Microsoft.WidgetsPlatformRuntime', 'MicrosoftWindows.Client.WebExperience',
+        'Microsoft.WindowsMaps', 'Microsoft.MicrosoftStickyNotes', 'MicrosoftCorporationII.MicrosoftFamily',
+        'Microsoft.ZuneVideo', 'Microsoft.WindowsCamera', 'Microsoft.ApplicationCompatibilityEnhancements',
+        'Microsoft.WindowsAlarms', 'Microsoft.Getstarted', 'Microsoft.YourPhone', 'MSTeams', 'MicrosoftTeams',
+        'Clipchamp.Clipchamp', 'Microsoft.PowerAutomateDesktop', 'Microsoft.Windows.DevHome',
+        'Microsoft.WindowsFeedbackHub', 'Microsoft.MicrosoftSolitaireCollection', 'Microsoft.BingNews',
+        'Microsoft.BingWeather', 'MicrosoftWindows.CrossDevice', 'Microsoft.Edge.GameAssist',
+        'AppUp.IntelGraphicsControlPanel', 'Microsoft.549981C3F5F10', 'Microsoft.MicrosoftOfficeHub',
+        'Microsoft.OutlookForWindows', 'Microsoft.Todos', 'Microsoft.People', 'Microsoft.GetHelp',
+        'Microsoft.WindowsSoundRecorder', 'MicrosoftCorporationII.QuickAssist'
+      )
+    }
+    $removed = 0
+    try {
+      $prov = @(Get-AppxProvisionedPackage -Path $mount -ErrorAction Stop | Where-Object { $_.DisplayName -in $apps })
+      foreach ($pkg in $prov) {
+        try {
+          Remove-AppxProvisionedPackage -Path $mount -PackageName $pkg.PackageName -ErrorAction Stop | Out-Null
+          $removed++
+          "INFO|[-] $($pkg.DisplayName)"
+        } catch {
+          "INFO|[!] Не удалось удалить $($pkg.DisplayName): $($_.Exception.Message)"
+        }
+      }
+      $recall = Get-WindowsOptionalFeature -Path $mount -FeatureName 'Recall' -ErrorAction SilentlyContinue
+      if ($recall -and $recall.State -eq 'Enabled') {
+        Disable-WindowsOptionalFeature -Path $mount -FeatureName 'Recall' -ErrorAction SilentlyContinue | Out-Null
+        "INFO|[-] Отключён компонент Recall"
+      }
+    } catch {
+      "INFO|[!] Ошибка чтения UWP-пакетов: $($_.Exception.Message)"
+    }
+    [GC]::Collect()
+    [GC]::WaitForPendingFinalizers()
+    "COUNT|$removed"
     return
   }
 
@@ -540,13 +639,84 @@ public static class YaroWimPriv {
       'YARO_SOFT\Policies\Microsoft\Windows Defender',
       'YARO_SOFT\Policies\Microsoft\Windows Defender\Real-Time Protection',
       'YARO_SOFT\Policies\Microsoft\Windows Defender\Spynet',
-      'YARO_SOFT\Policies\Microsoft\Windows Defender Security Center'
+      'YARO_SOFT\Policies\Microsoft\Windows Defender Security Center',
+      'YARO_SOFT\Microsoft\Security Center',
+      'YARO_SOFT\Microsoft\Windows\CurrentVersion\Security and Maintenance\Providers\COM\{E8433B72-5842-4d43-8645-BC2C35960837}'
     )) {
       Unlock-YaroKey $softPath
     }
 
     [GC]::Collect()
     [GC]::WaitForPendingFinalizers()
+    return
+  }
+
+  'RepackWim' {
+    $wim = $env:YARO_WIM
+    $idx = $env:YARO_INDEX
+    if (-not $wim -or -not (Test-Path -LiteralPath $wim -PathType Leaf)) {
+      "WARN|Образ не найден для перепаковки."
+      return
+    }
+    $sysRoot = [IO.Path]::GetPathRoot($env:SystemDrive + '\')
+    $sysDrive = [IO.DriveInfo]::new($sysRoot)
+    if ($sysDrive.AvailableFreeSpace -lt 7GB) {
+      "WARN|Недостаточно свободного места на $env:SystemDrive (нужно >= 7 ГБ); сохранён исходный изменённый install.wim."
+      return
+    }
+    $oldBytes = (Get-Item -LiteralPath $wim).Length
+    $tmpExport = Join-Path $sysRoot 'Yaro_Export_Temp.wim'
+    if (Test-Path -LiteralPath $tmpExport) { Remove-Item -LiteralPath $tmpExport -Force -ErrorAction SilentlyContinue }
+    try {
+      & dism.exe /Export-Image "/SourceImageFile:$wim" "/SourceIndex:$idx" "/DestinationImageFile:$tmpExport" /Compress:max /CheckIntegrity *> $null
+      if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmpExport -PathType Leaf)) {
+        "WARN|Ошибка экспорта DISM (код $LASTEXITCODE); сохранён исходный изменённый install.wim."
+        return
+      }
+      $newBytes = (Get-Item -LiteralPath $tmpExport).Length
+      if ($newBytes -lt 1GB) {
+        "WARN|Экспортированный образ слишком мал ($([math]::Round($newBytes/1MB)) МБ); исходный install.wim не тронут."
+        return
+      }
+      $dstRoot = [IO.Path]::GetPathRoot($wim)
+      $dstDrive = [IO.DriveInfo]::new($dstRoot)
+      if ($dstDrive.DriveFormat -eq 'FAT32' -and $newBytes -ge 4294967295) {
+        "WARN|Носитель FAT32 не принимает файл >= 4 ГБ ($([math]::Round($newBytes/1MB)) МБ); исходный install.wim не тронут."
+        return
+      }
+      $staged = "$wim.yaro_tmp"
+      if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+      if ($dstDrive.AvailableFreeSpace -ge ($newBytes + 128MB)) {
+        [IO.File]::Copy($tmpExport, $staged, $true)
+        if ((Get-Item -LiteralPath $staged).Length -ne $newBytes) {
+          Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+          "WARN|Размер копии не совпал; исходный install.wim не тронут."
+          return
+        }
+        $backup = "$wim.yaro_bak"
+        if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
+        [IO.File]::Move($wim, $backup)
+        try {
+          [IO.File]::Move($staged, $wim)
+          Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+        } catch {
+          if (-not (Test-Path -LiteralPath $wim) -and (Test-Path -LiteralPath $backup)) {
+            [IO.File]::Move($backup, $wim)
+          }
+          throw
+        }
+      } else {
+        "WARN|На носителе $dstRoot нет места для безопасной атомарной замены (+$([math]::Round(($newBytes+128MB)/1MB)) МБ); сохранён исходный изменённый install.wim."
+        return
+      }
+      $oldMb = [math]::Round($oldBytes / 1MB)
+      $newMb = [math]::Round($newBytes / 1MB)
+      "OK|Образ безопасно перепакован (только Windows 11 Pro, индекс 1): ${oldMb} МБ -> ${newMb} МБ."
+    } catch {
+      "WARN|Ошибка перепаковки: $($_.Exception.Message); исходный install.wim сохранён."
+    } finally {
+      if (Test-Path -LiteralPath $tmpExport) { Remove-Item -LiteralPath $tmpExport -Force -ErrorAction SilentlyContinue }
+    }
     return
   }
 }

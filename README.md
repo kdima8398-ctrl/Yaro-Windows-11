@@ -12,8 +12,8 @@ This repository contains **no pirated Windows files**. You download Windows dire
 
 > [!WARNING]
 > By default Yaro **disables Microsoft Defender, SmartScreen, UAC prompts, automatic updates,
-> print spooler, Bluetooth headset hands-free mic and built-in VPN** and activates the
-> *Ultimate Performance* power plan (faster battery drain on laptops). Read
+> print spooler and Bluetooth headset hands-free mic** and activates the
+> *Ultimate Performance* power plan on desktops/S3 laptops (or *Balanced + Best Performance* on AC for Modern Standby S0 laptops). Read
 > [What Yaro changes](#detailed-optimizations-breakdown) and [Options](#configuration-and-options-yaro-options) before installing.
 > Try it in a virtual machine first. Use at your own risk.
 
@@ -24,7 +24,7 @@ This repository contains **no pirated Windows files**. You download Windows dire
 | File | Description |
 |---|---|
 | `autounattend.xml` | Primary answer file for fully unattended clean install from a USB stick. |
-| `Yaro-Remove-Defender-WIM.cmd` | **Automated offline Defender disabler** directly in `install.wim` BEFORE setup (system files stay intact). |
+| `Yaro-Remove-Defender-WIM.cmd` | **Automated offline image builder:** disables Defender directly in `install.wim` BEFORE setup, optionally strips 40+ UWP bloatware apps & `Recall` offline, and repacks `install.wim` (`dism /Export-Image`). |
 | `Yaro-Apply.cmd` | Applies Yaro debloat and optimizations to an existing, already installed Windows 11. |
 | `Yaro-DNS.cmd` | **(Optional)** Benchmarks latency to popular DNS providers and your router/ISP DNS, identifies the fastest one, and configures IPv4 + IPv6 + encrypted DoH (`On automatic`) if you confirm. |
 | `scripts/Remove-Defender-Live.cmd` | Step-by-step Defender disabler on an active, running Windows system. |
@@ -32,6 +32,7 @@ This repository contains **no pirated Windows files**. You download Windows dire
 | `scripts/FirstLogon.ps1` | User phase: instantaneous UI responsiveness, File Explorer tweaks, Ultimate Performance plan. |
 | `scripts/YaroCommon.ps1` | Configuration switches (`$true` / `$false`) shared by both setup stages. |
 | `scripts/SetWallpaper.ps1` | Sets the signature minimalist Yaro wallpaper on the desktop. |
+| `scripts/Test-YaroRepo.ps1` | Repository validator and `autounattend.xml` sync helper (`-Sync` to normalize EOLs & resync embedded scripts; runs automatically in GitHub Actions CI). |
 | `assets/` | Banners, logos, and 1920×1080 notebook-paper wallpapers (light and dark themes). |
 
 ---
@@ -191,35 +192,36 @@ To customize behavior, edit the variables in the `Yaro options` block inside `au
 | `$PauseUpdates` | `$true` | Stops automatic update downloads and pauses updates until year 2077 (Ghost Pause), disables update-orchestrator/WaaSMedic tasks, sets `UsoSvc` / `wuqisvc` appropriately, and keeps Microsoft Store and `winget` working. |
 | `$DisablePrinting` | `$true` | Disables `Spooler`, `PrintNotify`, `PrintWorkflowUserSvc`, and print cleanup scheduled tasks (useful if you do not own a printer). |
 | `$DisableBtHandsFree` | `$true` | **Bluetooth Audio Protection:** disables Hands-Free telephony mode. In games with voice chat (CS2, Discord, Grounded), wireless earbuds (AirPods) stay in pristine Hi-Fi Stereo (48 kHz) rather than telephone mono. |
-| `$DisableVPN` | `$true` | Disables legacy dial-up and built-in VPN services (`RasMan`, `RasAuto`, `SstpSvc`). |
+| `$DisableVPN` | `$false` | Disables legacy dial-up and built-in VPN services (`RasMan`, `RasAuto`, `SstpSvc`). Left `$false` by default (services stay Manual / 0 MB idle RAM so PPPoE, Radmin VPN, Hamachi and L2TP/OpenVPN keep working). |
 | `$DisableWindowsAI` | `$true` | Removes Copilot / `CoreAI` / 26H2 `WindowsAI` packages & `WSAIFabricSvc`, disables `Recall`, turns off AI features in Notepad/Paint/Edge (`Copilot*`, `ComposeInline`, `GenAILocalFoundationalModelSettings`), and disables `WindowsAI` / `UsageAndQualityInsights` tasks. |
 | `$DebloatEdge` | `$true` | Disables Edge sidebar, Copilot/Bing integrations, Shopping Assistant, Rewards, recommendations, Game Assist, crypto wallet, Follow/Workspaces, built-in DNS client, startup boost, `edgeupdate`/`edgeupdatem` services/tasks, and telemetry via policies. |
 | `$RemoveOneDrive` | `$true` | Uninstalls OneDrive (`OneDriveSetup.exe`), blocks sync policies, disables `OneSyncSvc` and `CloudBackupRestoreSvc`, sets `CldFlt` to Manual, and disables `CloudRestore` / `AppListBackup` / OneDrive update tasks. |
 | `$EnablePhotoViewer` | `$true` | Registers classic fast Windows Photo Viewer file associations (`.jpg`, `.png`, `.bmp`, `.gif`, `.ico`, etc.). |
+| `$DisableTransparency` | `$true` | Turns off Acrylic/Mica window and taskbar transparency (`EnableTransparency = 0`) for snappier menus/Explorer and lower iGPU/DWM load. |
 | `$DisableBgApps` | `$true` | Prevents Microsoft Store UWP apps from running in the background (`AppPrivacy\LetAppsRunInBackground = 2` system-wide and `GlobalUserDisabled = 1` per-user). |
 | `$PreferIPv4` | `$true` | Prefers IPv4 over IPv6 (`DisabledComponents = 32`) without breaking IPv6 for WSL2 or games. |
 | `$DisableSearchIndex` | `$true` | Disables the `WSearch` indexing service and `IndexerAutomaticMaintenance` task (set to `$false` if you rely on built-in Windows search rather than tools like Everything). |
 | `$DisableHibernation` | `$false` | Fully disables hibernation (`powercfg /h off`) to save SSD space on desktops. *Fast Startup (`HiberbootEnabled = 0`) is always disabled.* |
 | `$RemoveIntelApp` | `$false` | Removes `AppUp.IntelGraphicsExperience` (Intel Graphics Command Center) and disables `igccservice`. *The legacy `igfxCUIService2.0.0.0` (Intel HD Graphics Control Panel, whose UWP app Yaro removes) is always set to Manual.* |
-| `$ArgonPerformance` | `$true` | High-performance tuning: *Ultimate Performance* power scheme with a 5% minimum CPU state, `PERFEPP` 25/50 (AC/DC), `ASPM = 0` on AC, `DISKIDLE = 0` & USB selective suspend/LPM OFF on AC *(or `Balanced` + Best Performance on AC when `$false`, falling back cleanly to `Balanced` without enabling Ultimate Performance)*; Game Mode on, HAGS (`HwSchMode = 2`), Windowed Games + VRR optimizations, `SystemResponsiveness = 10`, `MMCSS\Tasks\Games` priority (`GPU Priority = 8`, `Priority = 6`), `Win32PrioritySeparation = 0x26`, no 8.3 short names. |
+| `$ArgonPerformance` | `$true` | High-performance tuning: *Ultimate Performance* power scheme with a 5% minimum CPU state, `PERFEPP` 25/50 (AC/DC), `ASPM = 0` on AC, `DISKIDLE = 0`, NVMe APST idle off on AC & USB selective suspend/LPM OFF on AC *(automatically switches to `Balanced` + Best Performance on AC and preserves `ASPM`/NVMe/USB sleep on S0 Modern Standby laptops such as Intel 11–15th gen / Ryzen 6000+ so `S0ix` sleep stays cool; also uses `Balanced` + Best Performance when `$false`)*; Game Mode on, HAGS (`HwSchMode = 2`), Windowed Games + VRR optimizations, `GlobalTimerResolutionRequests = 1`, NIC `PacketCoalescing = 0`, `WakeOn* = 0` & Wi-Fi `RSC` off, unused kernel ETW AutoLoggers disabled, HDA `PerformanceIdleTime = 0`, `SystemResponsiveness = 10`, `MMCSS\Tasks\Games` priority (`GPU Priority = 8`, `Priority = 6`), `Win32PrioritySeparation = 0x26`, `NTFS memoryusage = 2` (on ≥12 GB RAM), no 8.3 short names. |
 | `$ForceMSI` | `$false` | Forces MSI (Message Signaled Interrupts) mode for GPU, NVMe, USB host controllers, HD Audio (`HDAudBus`), and network adapters to minimize DPC latency. |
-| `$SetWallpaper` | `$true` *(USB setup)* / `$false` *(`Yaro-Apply`)* | Sets the signature minimalist Yaro wallpaper. Enabled during clean USB installation (`autounattend.xml`), disabled by default in `Yaro-Apply.cmd` (`scripts/YaroCommon.ps1`) so your existing wallpaper is preserved. |
+| `$SetWallpaper` | `$null` *(auto: `$true` USB / `$false` `Yaro-Apply`)* | Sets the signature minimalist Yaro wallpaper. Defaults to `$null` (auto: enabled during clean USB installation, disabled in `Yaro-Apply.cmd` so your existing wallpaper is preserved; can be forced to `$true` or `$false`). |
 
 ---
 
 ## Detailed Optimizations Breakdown
 
 ### Removed Bloatware, AI & Telemetry
-* Strips 40+ non-essential UWP packages (`Specialize.ps1` and `FirstLogon.ps1`): Clipchamp, Microsoft News, Weather, Feedback Hub, DevHome, Bing Search, Copilot / `CoreAI`, Edge GameAssist, Cortana, Solitaire, Office Hub, People, CrossDevice / `CrossDeviceResume`, new Outlook, and consumer promo content, plus unnecessary FODs (QuickAssist, MathRecognizer, `Hello.Face*`, `OneCoreUAP.OneSync`, StepsRecorder, WordPad). Also enables `.NET Framework 3.5` (`NetFx3`) offline on clean setup when `sources\sxs` is present.
+* Strips 40+ non-essential UWP packages (`Specialize.ps1` and `FirstLogon.ps1`): Clipchamp, Microsoft News, Weather, Feedback Hub, DevHome, Bing Search, Copilot / `CoreAI`, Edge GameAssist, Cortana, Solitaire, Office Hub, People, CrossDevice / `CrossDeviceResume`, new Outlook, and consumer promo content, plus unnecessary FODs (QuickAssist, MathRecognizer, `Hello.Face*`, `OneCoreUAP.OneSync`, StepsRecorder, WordPad, legacy `VBSCRIPT`). Also enables `.NET Framework 3.5` (`NetFx3`) offline on clean setup when `sources\sxs` is present.
 * Prevents `UScheduler_Oobe` (`DevHomeUpdate`, `CrossDeviceUpdate`, `TFLUpdate`, `OutlookUpdate`) from silently reinstalling apps over the internet, clears Start pins on clean installs, and suppresses Microsoft Account promotional prompts.
 * Turns off the advertising ID for all users by policy (`AdvertisingInfo\DisabledByGroupPolicy`) and stops handing the Windows language list to websites and apps (`HttpAcceptLanguageOptOut`).
-* Disables user telemetry (`AdvertisingInfo`, `TIPC`, `TailoredExperiences`, `Start_TrackProgs`, `Siuf`), `whesvc`, `lfsvc` geolocation service, `CrossDeviceResume`, WER upload tasks (`QueueReporting`, keeping local dumps functional), and `Flighting` / `CEIP` / `Diagnosis` / `DeviceDirectoryClient` / `input` sync telemetry tasks.
-* Less background work & network hardening: disables background Store auto-updates (`AutoDownload = 2`, Store & `winget` still work manually), disables LLMNR (`EnableMulticast = 0`), mDNS (`EnableMDNS = 0`), NetBIOS (`NetbiosOptions = 2` + `lmhosts = 4` + `EnableLMHOSTS = 0`), ICMP redirects (`EnableICMPRedirect = 0`), `ISATAP` / `6to4`, unused services (`TermService` / `fDenyTSConnections = 1`, `SharedAccess`, `XboxGipSvc`, `xboxgip`, `GameInputSvc`, `PushToInstall`), and sets Windows Hello / PIN (`PassportForWork\Enabled = 0`) and VBS / Memory Integrity (`DeviceGuard\EnableVirtualizationBasedSecurity = 0`, `HVCI\Enabled = 0`) OFF for lower overhead.
+* Disables user telemetry (`AdvertisingInfo`, `TIPC`, `TailoredExperiences`, `Start_TrackProgs`, `Siuf`), Windows Spotlight lock-screen ads (`DisableWindowsSpotlightFeatures`, `RotatingLockScreenEnabled = 0`), `whesvc`, `lfsvc` geolocation service, `DusmSvc` packet data-usage counter, `CrossDeviceResume`, client `WerSvc` / `WerFault.exe` crash hangs (`Disabled = 1`, `DontShowUI = 1`, keeping kernel BSoD minidumps intact), Fault Tolerant Heap (`FTH\Enabled = 0`), and `Flighting` / `CEIP` / `Diagnosis` / `DeviceDirectoryClient` / `input` telemetry tasks.
+* Less background work & network hardening: disables background Store auto-updates (`AutoDownload = 2`, Store & `winget` still work manually), enforces `FlightSettingsMaxPauseDays = 20000` for Ghost Pause, disables LLMNR (`EnableMulticast = 0`), mDNS (`EnableMDNS = 0`), NetBIOS (`NetbiosOptions = 2` + `lmhosts = 4` + `EnableLMHOSTS = 0`), ICMP redirects (`EnableICMPRedirect = 0`), `ISATAP` / `6to4`, sets `IKEEXT` to Manual (closes idle UDP 500/4500 ports), disables dead Game Bar `PresenceWriter` DCOM activation (prevents Event 10010 timeouts), disables unused services (`TermService` / `fDenyTSConnections = 1`, `SharedAccess`, `XboxGipSvc`, `xboxgip`, `GameInputSvc`, `PushToInstall`), and sets Windows Hello / PIN (`PassportForWork\Enabled = 0`) and VBS / Memory Integrity (`DeviceGuard\EnableVirtualizationBasedSecurity = 0`, `HVCI\Enabled = 0`) OFF for lower overhead.
 
 ### System Responsiveness, Latency & Explorer UX
 * **SvcHost Grouping & Memory Compression:** sets `SvcHostSplitThresholdInKB = 0xffffffff` to consolidate fragmented `svchost` processes down to ~55–60; keeps `SysMain` active solely for in-RAM **Memory Compression** (`Enable-MMAgent -MemoryCompression`, ~30 MB overhead, 0 MB until pressure) while disabling disk/RAM app preloading (`ApplicationLaunchPrefetching = False`, `ApplicationPreLaunch = False`, `EnableSuperfetch = 0`, `EnablePrefetcher = 0`).
 * **`C:\Windows\Temp` permissions & Reserved Storage:** checks/repairs broken `C:\Windows\Temp` permissions (prevents installer errors **2503 / 2502**), disables Windows Reserved Storage (`ShippedWithReserves = 0`), sets AutoRun disabled (`NoDriveTypeAutoRun = 255`), and enables Developer Mode (`AllowDevelopmentWithoutDevLicense = 1`).
-* **WinTrust Fix:** eliminates the 2-minute hang during driver/app installations (`State = 0x23C00` + `ChainEngine` `1000` / `1500` ms timeouts).
+* **Certificate Timeout Fix:** eliminates 2-minute hangs during offline/filtered driver and app installations via `ChainEngine` `2500` / `4000` ms CRL/OCSP timeouts while keeping Authenticode revocation checks intact.
 * **Explorer & UX:** `MenuShowDelay = 0` ms, instant startup app launch (`StartupDelayInMSec = 0`), forced Dark Theme (`AppsUseLightTheme = 0`, `SystemUsesLightTheme = 0`), `TaskbarEndTask`, classic Windows 10 context menu, Explorer opens to "This PC" (`LaunchTo = 1`) with `FolderType = NotSpecified` (no sluggish media folder sniffing), hides Home & Gallery, shows file extensions (`HideFileExt = 0`), disables Sticky Keys prompt (`506`), disables mouse acceleration (`MouseSpeed = 0`), disables Fast Startup (`HiberbootEnabled = 0`), and enables verbose BSoD crash info.
 
 ---

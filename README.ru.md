@@ -12,8 +12,8 @@ Yaro превращает чистую установку **официально
 
 > [!WARNING]
 > По умолчанию Yaro **отключает Microsoft Defender, SmartScreen, окна подтверждения UAC, автообновления,
-> службу печати, телефонный микрофон Bluetooth-гарнитур и встроенный VPN** и переключает схему питания в
-> *Ultimate Performance* (на ноутбуках батарея разряжается быстрее). Прочитайте разделы
+> службу печати и телефонный микрофон Bluetooth-гарнитур** и переключает схему питания в
+> *Ultimate Performance* на ПК/ноутбуках с S3 (или *Balanced + Максимальная производительность* от сети на ноутбуках с S0 Modern Standby). Прочитайте разделы
 > [Что именно меняет Yaro](#что-именно-меняет-и-оптимизирует-yaro) и [Опции](#конфигурация-и-опции-yaro-options) до начала установки.
 > Сначала протестируйте установку в виртуальной машине. Вы используете скрипты на свой собственный риск.
 
@@ -24,7 +24,7 @@ Yaro превращает чистую установку **официально
 | Файл | Описание |
 |---|---|
 | `autounattend.xml` | Основной файл ответов для чистой автоматической установки Windows 11 с флешки. |
-| `Yaro-Remove-Defender-WIM.cmd` | **Автоматическое офлайн-отключение Defender** в файле `install.wim` на флешке ДО установки (файлы системы остаются на месте). |
+| `Yaro-Remove-Defender-WIM.cmd` | **Офлайн-подготовка `install.wim` ДО установки:** отключает Defender в образе, а также по желанию вырезает 40+ встроенных UWP-приложений + `Recall` и сжимает образ (`dism /Export-Image`). |
 | `Yaro-Apply.cmd` | Применяет оптимизации Yaro к уже установленной рабочей Windows 11. |
 | `Yaro-DNS.cmd` | **(По желанию)** Замеряет задержку популярных DNS-серверов и вашего роутера/DHCP, находит самый быстрый и по подтверждению настраивает IPv4 + IPv6 + шифрованный DoH (`On automatic`). |
 | `scripts/Remove-Defender-Live.cmd` | Пошаговое отключение Defender на уже работающей установленной системе. |
@@ -32,6 +32,7 @@ Yaro превращает чистую установку **официально
 | `scripts/FirstLogon.ps1` | Пользовательский этап: отклик интерфейса, проводник, схема Ultimate Performance. |
 | `scripts/YaroCommon.ps1` | Конфигурационный файл переключателей `$true` / `$false` для обоих этапов. |
 | `scripts/SetWallpaper.ps1` | Установка фирменных минималистичных обоев Yaro на рабочий стол. |
+| `scripts/Test-YaroRepo.ps1` | Валидатор репозитория и автосинхронизатор `autounattend.xml` (флаг `-Sync` выравнивает переводы строк и синхронизирует встроенные скрипты; автоматически запускается в GitHub Actions CI). |
 | `assets/` | Баннеры, логотипы и обои 1920×1080 «тетрадный лист» (светлые и тёмные оттенки). |
 
 ---
@@ -191,35 +192,36 @@ Yaro превращает чистую установку **официально
 | `$PauseUpdates` | `$true` | Отключает автоматическое обновление и замораживает обновления до 2077 года (Ghost Pause), отключает задачи UpdateOrchestrator/WaaSMedic, переводит `UsoSvc` / `wuqisvc` и сохраняет работу Store и `winget`. |
 | `$DisablePrinting` | `$true` | Отключает `Spooler`, `PrintNotify`, `PrintWorkflowUserSvc` и задачи очистки очереди печати (если у вас нет принтера). |
 | `$DisableBtHandsFree` | `$true` | **Защита звука Bluetooth:** отключает режим гарнитуры Hands-Free. В играх со звуковым чатом (CS2, Discord, Grounded) звук в AirPods/наушниках остаётся кристально чистым Hi-Fi Stereo (48 кГц). |
-| `$DisableVPN` | `$true` | Отключает встроенные устаревшие службы VPN (`RasMan`, `RasAuto`, `SstpSvc`). |
+| `$DisableVPN` | `$false` | Отключает встроенные службы VPN (`RasMan`, `RasAuto`, `SstpSvc`). По умолчанию `$false` (службы в режиме «Вручную» не тратят ОЗУ в простое, сохраняя работу PPPoE, Radmin VPN, Hamachi и L2TP/OpenVPN). |
 | `$DisableWindowsAI` | `$true` | Удаляет Copilot / `CoreAI` / 26H2 `WindowsAI` и службу `WSAIFabricSvc`, отключает `Recall`, ИИ-функции в Блокноте/Paint/Edge (`Copilot*`, `ComposeInline`, `GenAILocalFoundationalModelSettings`) и задачи `WindowsAI` / `UsageAndQualityInsights`. |
 | `$DebloatEdge` | `$true` | Отключает боковую панель Copilot/Bing, Shopping Assistant, Rewards, рекомендации, Game Assist, криптокошелёк, Follow/Workspaces, встроенный DNS-клиент, автозапуск, службы/задачи `edgeupdate`/`edgeupdatem` и телеметрию Edge через политики. |
 | `$RemoveOneDrive` | `$true` | Удаляет OneDrive через `OneDriveSetup.exe`, блокирует политики синхронизации, отключает `OneSyncSvc` и `CloudBackupRestoreSvc`, переводит `CldFlt` в Manual и отключает задачи `CloudRestore` / `AppListBackup` / автообновление OneDrive. |
 | `$EnablePhotoViewer` | `$true` | Регистрирует классический быстрый «Просмотр фотографий Windows» для `.jpg`, `.png`, `.bmp`, `.gif`, `.ico` и др. |
+| `$DisableTransparency` | `$true` | Отключает прозрачность Acrylic/Mica окон и панели задач (`EnableTransparency = 0`) для более резкого отклика интерфейса и разгрузки iGPU/DWM. |
 | `$DisableBgApps` | `$true` | Запрещает UWP-приложениям из Microsoft Store работать в фоне (`AppPrivacy\LetAppsRunInBackground = 2` на уровне ПК и `GlobalUserDisabled = 1` для пользователя). |
 | `$PreferIPv4` | `$true` | Задаёт приоритет IPv4 над IPv6 (`DisabledComponents = 32`), не отключая IPv6 полностью (безопасно для WSL2 и игр). |
 | `$DisableSearchIndex` | `$true` | Отключает службу индексирования `WSearch` и задачу `IndexerAutomaticMaintenance` (поставьте `$false`, если пользуетесь встроенным поиском Windows вместо Everything). |
 | `$DisableHibernation` | `$false` | Полностью отключает гибернацию (`powercfg /h off`) для экономии места на десктопах. *Быстрый запуск (`HiberbootEnabled = 0`) отключается всегда.* |
 | `$RemoveIntelApp` | `$false` | Удаляет `AppUp.IntelGraphicsExperience` (Intel Graphics Command Center) и службу `igccservice`. *Служба `igfxCUIService2.0.0.0` старой панели Intel HD Graphics (её приложение Yaro удаляет) переводится в «Вручную» всегда.* |
-| `$ArgonPerformance` | `$true` | Комплекс твиков производительности: план *Ultimate Performance* с минимальной частотой CPU 5%, `PERFEPP` 25/50 (AC/DC), `ASPM = 0` от сети, `DISKIDLE = 0` и отключение энергосбережения/LPM USB от сети *(при `$false` используется `Balanced` + «Максимальная производительность» от сети с чистым откатом на `Balanced` без включения Ultimate Performance)*; Game Mode, HAGS (`HwSchMode = 2`), Windowed Games + VRR, `SystemResponsiveness = 10`, `MMCSS\Tasks\Games` (`GPU Priority = 8`, `Priority = 6`), `Win32PrioritySeparation = 0x26`, без коротких имён 8.3. |
-| `$ForceMSI` | `$false` | Переводит видеокарту, накопителя NVMe, USB-контроллеры, HD Audio (`HDAudBus`) и сетевые карты в режим прерываний MSI (Message Signaled Interrupts) для снижения DPC-задержек. |
-| `$SetWallpaper` | `$true` *(установка)* / `$false` *(`Yaro-Apply`)* | Автоматическая установка фирменных минималистичных обоев Yaro. При чистой установке с флешки включено (`$true`); в `Yaro-Apply.cmd` отключено (`$false`), чтобы не перезаписывать текущие обои пользователя. |
+| `$ArgonPerformance` | `$true` | Комплекс твиков производительности: план *Ultimate Performance* с минимальной частотой CPU 5%, `PERFEPP` 25/50 (AC/DC), `ASPM = 0` от сети, `DISKIDLE = 0`, отключение сна NVMe APST и энергосбережения/LPM USB от сети *(на ноутбуках с S0 Modern Standby — Intel 11–15 gen / Ryzen 6000+ — автоматически выбирает `Balanced` + «Максимальная производительность» от сети и сохраняет `ASPM`/сон NVMe и USB ради холодного сна `S0ix`; этот же режим используется при `$false`)*; Game Mode, HAGS (`HwSchMode = 2`), Windowed Games + VRR, `GlobalTimerResolutionRequests = 1`, отключение `PacketCoalescing`, `WakeOn*` и Wi-Fi `RSC`, отключение лишних ядерных ETW AutoLogger, `PerformanceIdleTime = 0` для HDA-аудио, `SystemResponsiveness = 10`, `MMCSS\Tasks\Games` (`GPU Priority = 8`, `Priority = 6`), `Win32PrioritySeparation = 0x26`, `NTFS memoryusage = 2` (при ≥12 ГБ ОЗУ), без коротких имён 8.3. |
+| `$ForceMSI` | `$false` | Переводит видеокарту, накопители NVMe, USB-контроллеры, HD Audio (`HDAudBus`) и сетевые карты в режим прерываний MSI (Message Signaled Interrupts) для снижения DPC-задержек. |
+| `$SetWallpaper` | `$null` *(авто: `$true` USB / `$false` `Yaro-Apply`)* | Автоматическая установка фирменных минималистичных обоев Yaro. По умолчанию `$null` (автовыбор: включено при чистой установке с флешки, выключено в `Yaro-Apply.cmd`, чтобы сохранить текущие обои; можно задать `$true` или `$false` принудительно). |
 
 ---
 
 ## Что именно меняет и оптимизирует Yaro
 
 ### Удаляемый софт, ИИ и мусор
-* Полностью вырезаются 40+ рекламных и партнёрских пакетов (`Specialize.ps1` и `FirstLogon.ps1`): Clipchamp, Microsoft News, Weather, Feedback Hub, DevHome, Bing Search, Copilot / `CoreAI`, Edge GameAssist, Cortana, Solitaire, Office Hub, People, CrossDevice / `CrossDeviceResume`, новый Outlook и потребительские промо-пакеты, а также лишние FOD (QuickAssist, MathRecognizer, `Hello.Face*`, `OneCoreUAP.OneSync`, StepsRecorder, WordPad). Дополнительно офлайн включает `.NET Framework 3.5` (`NetFx3`) при наличии `sources\sxs`.
+* Полностью вырезаются 40+ рекламных и партнёрских пакетов (`Specialize.ps1` и `FirstLogon.ps1`): Clipchamp, Microsoft News, Weather, Feedback Hub, DevHome, Bing Search, Copilot / `CoreAI`, Edge GameAssist, Cortana, Solitaire, Office Hub, People, CrossDevice / `CrossDeviceResume`, новый Outlook и потребительские промо-пакеты, а также лишние FOD (QuickAssist, MathRecognizer, `Hello.Face*`, `OneCoreUAP.OneSync`, StepsRecorder, WordPad, устаревший `VBSCRIPT`). Дополнительно офлайн включает `.NET Framework 3.5` (`NetFx3`) при наличии `sources\sxs`.
 * Блокируется скрытый самовозврат приложений планировщиком `UScheduler_Oobe` (`DevHomeUpdate`, `CrossDeviceUpdate`, `TFLUpdate`, `OutlookUpdate`) после выхода в сеть, очищаются закрепления меню Пуск при чистой установке и скрываются рекламные баннеры аккаунта Microsoft.
 * Рекламный идентификатор отключён политикой для всех пользователей (`AdvertisingInfo\DisabledByGroupPolicy`), а сайты и приложения не получают список языков Windows (`HttpAcceptLanguageOptOut`).
-* Отключены сбор телеметрии (в т.ч. `AdvertisingInfo`, `TIPC`, `TailoredExperiences`, `Start_TrackProgs`, `Siuf`), служба `whesvc`, геолокация `lfsvc`, `CrossDeviceResume`, отправка отчётов WER (`QueueReporting`, локальные дампы сохраняются) и задачи телеметрии `Flighting` / `CEIP` / `Diagnosis` / `DeviceDirectoryClient` / `input`.
-* Меньше фоновой работы и сетевой шум: отключены фоновые автообновления Microsoft Store (`AutoDownload = 2`, вручную Store и `winget` работают), LLMNR (`EnableMulticast = 0`), mDNS (`EnableMDNS = 0`), NetBIOS (`NetbiosOptions = 2` + `lmhosts = 4` + `EnableLMHOSTS = 0`), ICMP Redirect (`EnableICMPRedirect = 0`), `ISATAP` / `6to4`, ненужные службы (`TermService` / `fDenyTSConnections = 1`, `SharedAccess`, `XboxGipSvc`, `xboxgip`, `GameInputSvc`, `PushToInstall`), а также Windows Hello / PIN (`PassportForWork\Enabled = 0`) и VBS / Целостность памяти (`DeviceGuard\EnableVirtualizationBasedSecurity = 0`, `HVCI\Enabled = 0`) для снижения накладных расходов.
+* Отключены сбор телеметрии (в т.ч. `AdvertisingInfo`, `TIPC`, `TailoredExperiences`, `Start_TrackProgs`, `Siuf`), реклама Spotlight на экране блокировки (`DisableWindowsSpotlightFeatures`, `RotatingLockScreenEnabled = 0`), служба `whesvc`, геолокация `lfsvc`, счётчик трафика `DusmSvc`, `CrossDeviceResume`, зависания `WerSvc` / `WerFault.exe` при вылете игр (`Disabled = 1`, `DontShowUI = 1`, ядерные минидампы BSoD сохраняются), защитная куча Fault Tolerant Heap (`FTH\Enabled = 0`) и задачи телеметрии `Flighting` / `CEIP` / `Diagnosis` / `DeviceDirectoryClient` / `input`.
+* Меньше фоновой работы и сетевой шум: отключены фоновые автообновления Microsoft Store (`AutoDownload = 2`, вручную Store и `winget` работают), закреплён лимит паузы обновлений `FlightSettingsMaxPauseDays = 20000`, отключены LLMNR (`EnableMulticast = 0`), mDNS (`EnableMDNS = 0`), NetBIOS (`NetbiosOptions = 2` + `lmhosts = 4` + `EnableLMHOSTS = 0`), ICMP Redirect (`EnableICMPRedirect = 0`), `ISATAP` / `6to4`, служба `IKEEXT` переведена в Manual (закрыты порты UDP 500/4500 в простое), отключена мёртвая DCOM-активация `PresenceWriter` (без ошибок Event 10010), отключены ненужные службы (`TermService` / `fDenyTSConnections = 1`, `SharedAccess`, `XboxGipSvc`, `xboxgip`, `GameInputSvc`, `PushToInstall`), а также Windows Hello / PIN (`PassportForWork\Enabled = 0`) и VBS / Целостность памяти (`DeviceGuard\EnableVirtualizationBasedSecurity = 0`, `HVCI\Enabled = 0`) для снижения накладных расходов.
 
 ### Скорость, отклик и интерфейс
 * **SvcHost Grouping и сжатие памяти:** порог разделения процессов увеличен (`SvcHostSplitThresholdInKB = 0xffffffff`), что сокращает число системных процессов до ~55–60; `SysMain` остаётся активной исключительно для **Memory Compression** (`Enable-MMAgent -MemoryCompression`, ~30 МБ ОЗУ и 0 МБ у сжатия до реальной нехватки памяти), тогда как предзагрузка приложений с диска в память полностью отключена (`ApplicationLaunchPrefetching = False`, `ApplicationPreLaunch = False`, `EnableSuperfetch = 0`, `EnablePrefetcher = 0`).
 * **Права `C:\Windows\Temp` и Reserved Storage:** проверяет и чинит права `C:\Windows\Temp` (защита от ошибок установщиков **2503 / 2502**), отключает резервируемое хранилище (`ShippedWithReserves = 0`), блокирует AutoRun (`NoDriveTypeAutoRun = 255`) и включает режим разработчика (`AllowDevelopmentWithoutDevLicense = 1`).
-* **WinTrust Fix:** исправлена 2-минутная задержка при установке драйверов и программ из-за таймаутов проверки сертификатов (`State = 0x23C00` + `ChainEngine` `1000` / `1500` мс).
+* **Таймауты сертификатов:** устранена 2-минутная задержка при установке драйверов и программ без интернета или под фильтрацией OCSP за счёт таймаутов `ChainEngine` `2500` / `4000` мс (с сохранением штатной проверки отзыва сертификатов).
 * **Проводник и комфорт:** `MenuShowDelay = 0` мс, мгновенный старт автозагрузки без 10-секундной паузы (`StartupDelayInMSec = 0`), принудительная тёмная тема (`AppsUseLightTheme = 0`, `SystemUsesLightTheme = 0`), кнопка «Завершить задачу» на панели задач (`TaskbarEndTask`), классическое контекстное меню Windows 10, открытие на «Этот компьютер» (`LaunchTo = 1`) с `FolderType = NotSpecified` (без медленного анализа мультимедиа в папках), скрыты «Главная» и «Галерея», всегда видны расширения файлов (`HideFileExt = 0`), отключено залипание клавиш (`StickyKeys = 506`), отключена акселерация мыши (`MouseSpeed = 0`), отключён Быстрый запуск (`HiberbootEnabled = 0`) и включён подробный BSoD.
 
 ---
