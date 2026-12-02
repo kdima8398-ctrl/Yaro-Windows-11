@@ -154,11 +154,15 @@ $DisableSearchIndex = $true   # Windows Search service (WSearch) OFF (disable if
 $DisableHibernation = $false  # Full hibernation OFF (powercfg /h off; Fast Startup is always disabled)
 $RemoveIntelApp     = $false  # Remove Intel Graphics Command Center (AppUp.IntelGraphicsExperience + igccservice)
 $ForceMSI           = $false  # Argon MSI interrupts for GPU, NVMe, USB, HD Audio and network (an unsuitable driver can break)
+$DisableNetworkCoalescing = $false  # Disable NIC PacketCoalescing & Wi-Fi RSC (only if a specific adapter has latency spikes)
+$DisableAudioIdleSleep    = $false  # Zero HDA/HDMI PerformanceIdleTime (only if audio pops/clicks on wake from silence)
+$DisableUsbPowerSaving    = $false  # Disable USB MSPower_DeviceEnable on S3 hosts (only if a USB device drops; hurts idle C-states)
 # -----------------------------------------------------------------------------
 
 $YaroLogDir = Join-Path $env:SystemRoot 'Setup\Scripts\Yaro'
 $YaroWallpaperPath = Join-Path $env:SystemRoot 'Web\Wallpaper\Yaro\yaro-wallpaper.png'
 $script:YaroFailures = 0
+$script:YaroShellChanges = 0
 
 function Write-YaroFailure([string]$Message) {
   $script:YaroFailures++
@@ -198,7 +202,18 @@ function Set-YaroRegistryValue([string]$Key, [string]$Name, [string]$Data, [Vali
         $value = [Convert]::ToInt32($Data, 10)
       }
     }
-    [Microsoft.Win32.Registry]::SetValue((Get-YaroRegistryPath $Key), $Name, $value, $kind)
+    $fullKey = Get-YaroRegistryPath $Key
+    $cur = [Microsoft.Win32.Registry]::GetValue($fullKey, $Name, $null)
+    $same = $false
+    if ($null -ne $cur -and $cur.GetType() -eq $value.GetType()) {
+      if ($value -is [string]) { $same = ($cur -ceq $value) } else { $same = ($cur -eq $value) }
+    }
+    if (-not $same) {
+      [Microsoft.Win32.Registry]::SetValue($fullKey, $Name, $value, $kind)
+      if ($Key -match '(?i)^HKCU\\(Control Panel\\Desktop|Software\\Microsoft\\Windows\\CurrentVersion\\(Explorer|Themes|Search)|Software\\Classes\\CLSID)') {
+        $script:YaroShellChanges++
+      }
+    }
   } catch {
     Write-YaroFailure "$Key\$Name - $($_.Exception.Message)"
   }
@@ -392,26 +407,35 @@ function Set-YaroMachinePerformance {
     if (-not $modernStandby) {
       & powercfg.exe /setacvalueindex $activeSchemeGuid SUB_DISK d639518a-e56d-4345-8af2-b9f32fb26109 0 *> $null
       & powercfg.exe /setacvalueindex $activeSchemeGuid SUB_DISK fc7372b6-ab2d-43ee-8797-15e9841f2cca 0 *> $null
-      & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 *> $null
-      & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 d4e98f31-5ffe-4ce1-be31-1b38b384c009 0 *> $null
+      if ($DisableUsbPowerSaving) {
+        & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 *> $null
+        & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 d4e98f31-5ffe-4ce1-be31-1b38b384c009 0 *> $null
+      }
     }
     & powercfg.exe /setactive $activeSchemeGuid *> $null
   }
 
-  "== Memory compression (SysMain active, prefetching disabled)"
+  "== Memory compression & launch prefetch (SysMain active, PreLaunch disabled)"
   $prefetch = 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters'
-  Set-YaroRegistryValue $prefetch 'EnableSuperfetch' '0'
-  Set-YaroRegistryValue $prefetch 'EnablePrefetcher' '0'
+  Remove-YaroRegistryValue $prefetch 'EnableSuperfetch'
+  if ([Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters', 'EnablePrefetcher', $null) -eq 0) {
+    Set-YaroRegistryValue $prefetch 'EnablePrefetcher' '3'
+  }
   if (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\SysMain' -ErrorAction SilentlyContinue) {
     Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Services\SysMain' 'Start' '2'
     & sc.exe config SysMain start= auto *> $null
   }
   try {
-    if (-not (Get-MMAgent -ErrorAction Stop).MemoryCompression) {
+    $mm = Get-MMAgent -ErrorAction Stop
+    if (-not $mm.MemoryCompression) {
       Enable-MMAgent -MemoryCompression -ErrorAction Stop
     }
-    Disable-MMAgent -ApplicationLaunchPrefetching -ErrorAction SilentlyContinue
-    Disable-MMAgent -ApplicationPreLaunch -ErrorAction SilentlyContinue
+    if (-not $mm.ApplicationLaunchPrefetching) {
+      Enable-MMAgent -ApplicationLaunchPrefetching -ErrorAction SilentlyContinue
+    }
+    if ($mm.ApplicationPreLaunch) {
+      Disable-MMAgent -ApplicationPreLaunch -ErrorAction SilentlyContinue
+    }
   } catch { Write-YaroFailure "memory compression: $($_.Exception.Message)" }
 }
 
@@ -611,7 +635,6 @@ function Set-YaroUserSettings([string]$UserHive) {
   }
 
   $adv = "$UserHive\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
-  Set-YaroRegistryValue $adv 'SeparateProcess' '1' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'TaskbarMn' '0' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'ShowTaskViewButton' '0' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'ShowCopilotButton' '0' 'REG_DWORD'
@@ -623,7 +646,6 @@ function Set-YaroUserSettings([string]$UserHive) {
   Set-YaroRegistryValue $adv 'Start_IrisRecommendations' '0' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'Start_AccountNotifications' '0' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'ShowSyncProviderNotifications' '0' 'REG_DWORD'
-  Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize" 'StartupDelayInMSec' '0' 'REG_DWORD'
 
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Search" 'SearchboxTaskbarMode' '0' 'REG_DWORD'
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Search" 'BingSearchEnabled' '0' 'REG_DWORD'
@@ -891,9 +913,27 @@ foreach ($s in $disableSvcs) { Svc $s 4 }
 foreach ($s in 'RmSvc', 'IKEEXT', 'SharedAccess') { Svc $s 3 }
 Svc 'DPS' 2
 if ($Live) {
-  foreach ($s in $disableSvcs) { & sc.exe stop $s *> $null }
-  & sc.exe stop IKEEXT *> $null
-  if ($RemoveOneDrive) { & sc.exe stop CldFlt *> $null }
+  $stopNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  foreach ($s in $disableSvcs) { [void]$stopNames.Add($s) }
+  [void]$stopNames.Add('IKEEXT')
+  if ($RemoveOneDrive) { [void]$stopNames.Add('CldFlt') }
+  $toStop = [System.Collections.Generic.List[string]]::new()
+  try {
+    Add-Type -AssemblyName System.ServiceProcess -ErrorAction Stop
+    $allCtrls = @([System.ServiceProcess.ServiceController]::GetServices()) + @([System.ServiceProcess.ServiceController]::GetDevices())
+    try {
+      foreach ($c in $allCtrls) {
+        if ($stopNames.Contains($c.ServiceName) -and $c.Status -notin [System.ServiceProcess.ServiceControllerStatus]::Stopped, [System.ServiceProcess.ServiceControllerStatus]::StopPending) {
+          $toStop.Add($c.ServiceName)
+        }
+      }
+    } finally {
+      foreach ($c in $allCtrls) { $c.Dispose() }
+    }
+  } catch {
+    foreach ($s in $stopNames) { $toStop.Add($s) }
+  }
+  foreach ($s in $toStop) { & sc.exe stop $s *> $null }
 }
 # A disabled per-user template still creates a service instance at each sign-in if UserServiceFlags is 3.
 foreach ($tmpl in 'CDPUserSvc', 'PrintWorkflowUserSvc', 'OneSyncSvc', 'CloudBackupRestoreSvc') { Clear-YaroUserServiceTemplate $tmpl }
@@ -1179,34 +1219,38 @@ if ($ArgonPerformance) {
   # Short, variable CPU quantums with high foreground priority boost (0x26)
   Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl' 'Win32PrioritySeparation' '0x26'
   Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' 'GlobalTimerResolutionRequests' '1'
+  $nicKeywords = [System.Collections.Generic.List[string]]@('*WakeOnMagicPacket', '*WakeOnPattern')
+  if ($DisableNetworkCoalescing) { $nicKeywords.Add('*PacketCoalescing') }
   Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
     Where-Object { $_.PSChildName -match '^\d{4}$' } |
     ForEach-Object {
       $nicProps = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
       if (-not $nicProps) { return }
       $nicKey = "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\$($_.PSChildName)"
-      foreach ($kw in '*PacketCoalescing', '*WakeOnMagicPacket', '*WakeOnPattern') {
+      foreach ($kw in $nicKeywords) {
         if ($null -ne $nicProps.$kw -and [string]$nicProps.$kw -ne '0') {
           Set-YaroRegistryValue $nicKey $kw '0' 'REG_SZ'
         }
       }
     }
-  # Audio: prevent HDMI/DP/HDA idle sleep pops by zeroing PerformanceIdleTime
-  Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
-    Where-Object { $_.PSChildName -match '^\d{4}$' } |
-    ForEach-Object {
-      $pwrPath = Join-Path $_.PSPath 'PowerSettings'
-      if (Test-Path -LiteralPath $pwrPath -ErrorAction SilentlyContinue) {
-        $psProps = Get-ItemProperty -LiteralPath $pwrPath -Name 'PerformanceIdleTime' -ErrorAction SilentlyContinue
-        if ($psProps -and $null -ne $psProps.PerformanceIdleTime) {
-          try {
-            [Microsoft.Win32.Registry]::SetValue("HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}\$($_.PSChildName)\PowerSettings", 'PerformanceIdleTime', [byte[]]@(0,0,0,0), [Microsoft.Win32.RegistryValueKind]::Binary)
-          } catch { }
+  # Audio: optionally prevent HDMI/DP/HDA idle sleep pops by zeroing PerformanceIdleTime (opt-in)
+  if ($DisableAudioIdleSleep) {
+    Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
+      Where-Object { $_.PSChildName -match '^\d{4}$' } |
+      ForEach-Object {
+        $pwrPath = Join-Path $_.PSPath 'PowerSettings'
+        if (Test-Path -LiteralPath $pwrPath -ErrorAction SilentlyContinue) {
+          $psProps = Get-ItemProperty -LiteralPath $pwrPath -Name 'PerformanceIdleTime' -ErrorAction SilentlyContinue
+          if ($psProps -and $null -ne $psProps.PerformanceIdleTime) {
+            try {
+              [Microsoft.Win32.Registry]::SetValue("HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}\$($_.PSChildName)\PowerSettings", 'PerformanceIdleTime', [byte[]]@(0,0,0,0), [Microsoft.Win32.RegistryValueKind]::Binary)
+            } catch { }
+          }
         }
       }
-    }
-  # USB: disable device-level power saving only on S3/desktop hosts (keep intact for S0 Modern Standby S0ix)
-  if (-not (Test-YaroModernStandby)) {
+  }
+  # USB: optionally disable device-level power saving on S3/desktop hosts (opt-in; keep default for CPU Package C-states)
+  if ($DisableUsbPowerSaving -and -not (Test-YaroModernStandby)) {
     try {
       Get-CimInstance -Namespace 'root\wmi' -ClassName 'MSPower_DeviceEnable' -ErrorAction Stop |
         Where-Object { $_.InstanceName -like 'USB*' -and $_.Enable -eq $true } |
@@ -1233,12 +1277,14 @@ if ($ArgonPerformance) {
       if ($Live) { & logman.exe stop $lg -ets *> $null }
     }
   }
-  # Wi-Fi: disable RSC (Receive Segment Coalescing) to reduce wireless latency jitter
-  try {
-    Get-NetAdapter -ErrorAction Stop | Where-Object { $_.NdisPhysicalMedium -eq 9 } | ForEach-Object {
-      Disable-NetAdapterRsc -Name $_.Name -IPv4 -IPv6 -ErrorAction SilentlyContinue
-    }
-  } catch { }
+  # Wi-Fi: optionally disable RSC (Receive Segment Coalescing) only when requested (driver default lowers CPU load)
+  if ($DisableNetworkCoalescing) {
+    try {
+      Get-NetAdapter -ErrorAction Stop | Where-Object { $_.NdisPhysicalMedium -eq 9 } | ForEach-Object {
+        Disable-NetAdapterRsc -Name $_.Name -IPv4 -IPv6 -ErrorAction SilentlyContinue
+      }
+    } catch { }
+  }
   & fsutil.exe 8dot3name set 1 *> $null
   if ($LASTEXITCODE -ne 0) { Write-YaroFailure "turn off 8.3 short names (exit $LASTEXITCODE)" }
 }
@@ -1708,16 +1754,24 @@ Start-Transcript -Path (Join-Path $LogDir 'FirstLogon.log') -Append -ErrorAction
 "Yaro FirstLogon.ps1 started $(Get-Date) as $env:USERNAME"
 
 "== Current user settings"
-# On live runs, flush previously guessed Explorer folder views before enforcing NotSpecified.
+# On live runs, flush guessed Explorer folder views only once (when FolderType is not yet NotSpecified)
+# so re-running Yaro-Apply.cmd preserves user-customized folder layouts.
+$flushedBags = $false
 if (-not $Setup) {
-  foreach ($bagKey in 'Bags', 'BagMRU') {
-    $bagPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\$bagKey"
-    if (Test-Path -LiteralPath $bagPath) {
-      Remove-Item -LiteralPath $bagPath -Recurse -Force -ErrorAction SilentlyContinue
+  $folderTypeCur = [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell', 'FolderType', $null)
+  if ($folderTypeCur -cne 'NotSpecified') {
+    foreach ($bagKey in 'Bags', 'BagMRU') {
+      $bagPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\$bagKey"
+      if (Test-Path -LiteralPath $bagPath) {
+        Remove-Item -LiteralPath $bagPath -Recurse -Force -ErrorAction SilentlyContinue
+        $flushedBags = $true
+      }
     }
   }
 }
+$shellChangesBefore = $script:YaroShellChanges
 Set-YaroUserSettings 'HKCU'
+$shellChanged = $flushedBags -or ($script:YaroShellChanges -gt $shellChangesBefore)
 if ($Setup) {
   Set-YaroUserPolicies 'HKCU'
   Set-YaroMachinePerformance
@@ -1741,11 +1795,15 @@ if (-not $SetWallpaper) {
   Write-YaroFailure 'wallpaper script or image not found'
 }
 
-if (-not $Setup -and (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
-  Stop-Process -Name 'explorer' -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 600
-  if (-not (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
-    Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe')
+if (-not $Setup) {
+  if ($shellChanged -and (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
+    Stop-Process -Name 'explorer' -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 600
+    if (-not (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
+      Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe')
+    }
+  } elseif (-not $shellChanged) {
+    '  Explorer settings unchanged (folder views and shell preserved)'
   }
 }
 

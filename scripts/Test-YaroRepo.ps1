@@ -192,7 +192,7 @@ $commonText = [IO.File]::ReadAllText((Join-Path $repo 'scripts\YaroCommon.ps1'),
 $dnsText = [IO.File]::ReadAllText((Join-Path $repo 'Yaro-DNS.cmd'), $utf8NoBom)
 $badPatterns = @(
   @{ Text = $specText; File = 'Specialize.ps1'; Regex = 'OverlayTestMode|LargeSystemCache[''"]\s*[''"]1|SystemResponsiveness[''"]\s*[''"]0[''"]|''DisablePagingExecutive''\s*''1''|''DODownloadMode''\s*''100''|''State''\s*''0x00023e00''|\$disableSvcs\s*=[\s\S]{0,400}''SharedAccess''|Get-ScheduledTask|Disable-ScheduledTask|\*S-1-1-0:\(RX\)|\$offLoggers\s*=\s*[\s\S]{0,120}(?:DiagLog|WdiContextLog)'; Why = 'blacklisted tweak, deprecated DODownloadMode 100, inverted WinTrust 0x23e00, disabling SharedAccess (breaks WSL2), CIM ScheduledTasks, (RX) deny ACL, or disabling DPS ETW loggers' },
-  @{ Text = $commonText; File = 'YaroCommon.ps1'; Regex = "'State'\s*'0x00023e00'"; Why = 'inverted WinTrust publisher revocation bypass 0x00023e00 (WTPF_IGNOREREVOKATION)' },
+  @{ Text = $commonText; File = 'YaroCommon.ps1'; Regex = "'State'\s*'0x00023e00'|'SeparateProcess'\s*'1'|'StartupDelayInMSec'\s*'0'|'EnableSuperfetch'\s*'0'|Disable-MMAgent\s+-ApplicationLaunchPrefetching"; Why = 'inverted WinTrust 0x23e00, forced SeparateProcess=1, StartupDelayInMSec=0, legacy EnableSuperfetch=0, or disabling ApplicationLaunchPrefetching' },
   @{ Text = $dnsText; File = 'Yaro-DNS.cmd'; Regex = '& \$curl --http2\b'; Why = 'unconditional curl --http2 (unsupported by built-in Windows Schannel curl)' }
 )
 foreach ($bp in $badPatterns) {

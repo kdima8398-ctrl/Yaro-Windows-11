@@ -26,11 +26,15 @@ $DisableSearchIndex = $true   # Windows Search service (WSearch) OFF (disable if
 $DisableHibernation = $false  # Full hibernation OFF (powercfg /h off; Fast Startup is always disabled)
 $RemoveIntelApp     = $false  # Remove Intel Graphics Command Center (AppUp.IntelGraphicsExperience + igccservice)
 $ForceMSI           = $false  # Argon MSI interrupts for GPU, NVMe, USB, HD Audio and network (an unsuitable driver can break)
+$DisableNetworkCoalescing = $false  # Disable NIC PacketCoalescing & Wi-Fi RSC (only if a specific adapter has latency spikes)
+$DisableAudioIdleSleep    = $false  # Zero HDA/HDMI PerformanceIdleTime (only if audio pops/clicks on wake from silence)
+$DisableUsbPowerSaving    = $false  # Disable USB MSPower_DeviceEnable on S3 hosts (only if a USB device drops; hurts idle C-states)
 # -----------------------------------------------------------------------------
 
 $YaroLogDir = Join-Path $env:SystemRoot 'Setup\Scripts\Yaro'
 $YaroWallpaperPath = Join-Path $env:SystemRoot 'Web\Wallpaper\Yaro\yaro-wallpaper.png'
 $script:YaroFailures = 0
+$script:YaroShellChanges = 0
 
 function Write-YaroFailure([string]$Message) {
   $script:YaroFailures++
@@ -70,7 +74,18 @@ function Set-YaroRegistryValue([string]$Key, [string]$Name, [string]$Data, [Vali
         $value = [Convert]::ToInt32($Data, 10)
       }
     }
-    [Microsoft.Win32.Registry]::SetValue((Get-YaroRegistryPath $Key), $Name, $value, $kind)
+    $fullKey = Get-YaroRegistryPath $Key
+    $cur = [Microsoft.Win32.Registry]::GetValue($fullKey, $Name, $null)
+    $same = $false
+    if ($null -ne $cur -and $cur.GetType() -eq $value.GetType()) {
+      if ($value -is [string]) { $same = ($cur -ceq $value) } else { $same = ($cur -eq $value) }
+    }
+    if (-not $same) {
+      [Microsoft.Win32.Registry]::SetValue($fullKey, $Name, $value, $kind)
+      if ($Key -match '(?i)^HKCU\\(Control Panel\\Desktop|Software\\Microsoft\\Windows\\CurrentVersion\\(Explorer|Themes|Search)|Software\\Classes\\CLSID)') {
+        $script:YaroShellChanges++
+      }
+    }
   } catch {
     Write-YaroFailure "$Key\$Name - $($_.Exception.Message)"
   }
@@ -264,26 +279,35 @@ function Set-YaroMachinePerformance {
     if (-not $modernStandby) {
       & powercfg.exe /setacvalueindex $activeSchemeGuid SUB_DISK d639518a-e56d-4345-8af2-b9f32fb26109 0 *> $null
       & powercfg.exe /setacvalueindex $activeSchemeGuid SUB_DISK fc7372b6-ab2d-43ee-8797-15e9841f2cca 0 *> $null
-      & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 *> $null
-      & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 d4e98f31-5ffe-4ce1-be31-1b38b384c009 0 *> $null
+      if ($DisableUsbPowerSaving) {
+        & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 *> $null
+        & powercfg.exe /setacvalueindex $activeSchemeGuid 2a737441-1930-4402-8d77-b2bebba308a3 d4e98f31-5ffe-4ce1-be31-1b38b384c009 0 *> $null
+      }
     }
     & powercfg.exe /setactive $activeSchemeGuid *> $null
   }
 
-  "== Memory compression (SysMain active, prefetching disabled)"
+  "== Memory compression & launch prefetch (SysMain active, PreLaunch disabled)"
   $prefetch = 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters'
-  Set-YaroRegistryValue $prefetch 'EnableSuperfetch' '0'
-  Set-YaroRegistryValue $prefetch 'EnablePrefetcher' '0'
+  Remove-YaroRegistryValue $prefetch 'EnableSuperfetch'
+  if ([Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters', 'EnablePrefetcher', $null) -eq 0) {
+    Set-YaroRegistryValue $prefetch 'EnablePrefetcher' '3'
+  }
   if (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\SysMain' -ErrorAction SilentlyContinue) {
     Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Services\SysMain' 'Start' '2'
     & sc.exe config SysMain start= auto *> $null
   }
   try {
-    if (-not (Get-MMAgent -ErrorAction Stop).MemoryCompression) {
+    $mm = Get-MMAgent -ErrorAction Stop
+    if (-not $mm.MemoryCompression) {
       Enable-MMAgent -MemoryCompression -ErrorAction Stop
     }
-    Disable-MMAgent -ApplicationLaunchPrefetching -ErrorAction SilentlyContinue
-    Disable-MMAgent -ApplicationPreLaunch -ErrorAction SilentlyContinue
+    if (-not $mm.ApplicationLaunchPrefetching) {
+      Enable-MMAgent -ApplicationLaunchPrefetching -ErrorAction SilentlyContinue
+    }
+    if ($mm.ApplicationPreLaunch) {
+      Disable-MMAgent -ApplicationPreLaunch -ErrorAction SilentlyContinue
+    }
   } catch { Write-YaroFailure "memory compression: $($_.Exception.Message)" }
 }
 
@@ -483,7 +507,6 @@ function Set-YaroUserSettings([string]$UserHive) {
   }
 
   $adv = "$UserHive\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
-  Set-YaroRegistryValue $adv 'SeparateProcess' '1' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'TaskbarMn' '0' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'ShowTaskViewButton' '0' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'ShowCopilotButton' '0' 'REG_DWORD'
@@ -495,7 +518,6 @@ function Set-YaroUserSettings([string]$UserHive) {
   Set-YaroRegistryValue $adv 'Start_IrisRecommendations' '0' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'Start_AccountNotifications' '0' 'REG_DWORD'
   Set-YaroRegistryValue $adv 'ShowSyncProviderNotifications' '0' 'REG_DWORD'
-  Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize" 'StartupDelayInMSec' '0' 'REG_DWORD'
 
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Search" 'SearchboxTaskbarMode' '0' 'REG_DWORD'
   Set-YaroRegistryValue "$UserHive\Software\Microsoft\Windows\CurrentVersion\Search" 'BingSearchEnabled' '0' 'REG_DWORD'

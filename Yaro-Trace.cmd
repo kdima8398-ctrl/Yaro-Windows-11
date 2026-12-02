@@ -28,6 +28,8 @@ if errorlevel 1 (
     exit /b 1
 )
 
+set "TRACE_MODE=MEMORY"
+
 :menu
 cls
 echo.
@@ -38,16 +40,23 @@ echo  Встроенный Windows Performance Recorder (wpr.exe) записыв
 echo  ETW-трейс ядра: DPC/ISR драйверов, CPU, GPU, диск и звук.
 echo  Само по себе ничего не меняет в системе и не висит в фоне.
 echo.
+if "%TRACE_MODE%"=="MEMORY" (
+    echo  Режим буфера: [КОЛЬЦЕВОЙ В RAM] — не грузит диск, идеален для редких фризов
+) else (
+    echo  Режим буфера: [НА ДИСК -filemode] — с лимитом времени, меньше расход RAM
+)
+echo.
 echo   [1] Игры и микрофризы   — GeneralProfile + GPU  (CPU, GPU, DPC/ISR)
 echo   [2] Звук и щелчки       — Audio + CPU           (аудиодрайвер, DPC)
 echo   [3] Диск и подвисания   — GeneralProfile + DiskIO + FileIO
 echo   [4] Установить / открыть Windows Performance Analyzer (WPA)
 echo   [5] Отменить активную запись (wpr -cancel)
+echo   [6] Переключить режим буфера (RAM кольцевой / Диск -filemode)
 echo   [0] Выход
 echo ============================================================================
 echo.
 set "CHOICE="
-set /p "CHOICE=Выберите режим [0-5]: "
+set /p "CHOICE=Выберите режим [0-6]: "
 if defined CHOICE set "CHOICE=%CHOICE:"=%"
 if "%CHOICE%"=="0" exit /b 0
 if "%CHOICE%"=="1" goto :preset_gaming
@@ -55,24 +64,57 @@ if "%CHOICE%"=="2" goto :preset_audio
 if "%CHOICE%"=="3" goto :preset_disk
 if "%CHOICE%"=="4" goto :wpa_menu
 if "%CHOICE%"=="5" goto :cancel_trace
+if "%CHOICE%"=="6" goto :toggle_mode
+goto :menu
+
+:toggle_mode
+if "%TRACE_MODE%"=="MEMORY" (
+    set "TRACE_MODE=FILE"
+) else (
+    set "TRACE_MODE=MEMORY"
+)
 goto :menu
 
 :preset_gaming
 set "TRACE_TAG=Gaming"
-set "WPR_ARGS=-start GeneralProfile -start GPU -filemode"
+set "WPR_BASE=-start GeneralProfile -start GPU"
 goto :run_trace
 
 :preset_audio
 set "TRACE_TAG=Audio"
-set "WPR_ARGS=-start Audio -start CPU -filemode"
+set "WPR_BASE=-start Audio -start CPU"
 goto :run_trace
 
 :preset_disk
 set "TRACE_TAG=Disk"
-set "WPR_ARGS=-start GeneralProfile -start DiskIO -start FileIO -filemode"
+set "WPR_BASE=-start GeneralProfile -start DiskIO -start FileIO"
 goto :run_trace
 
 :run_trace
+set "WPR_ARGS=%WPR_BASE%"
+set "LIMIT_SEC=0"
+if /i "%TRACE_MODE%"=="FILE" goto :ask_file_limit
+goto :prepare_out
+
+:ask_file_limit
+set "WPR_ARGS=%WPR_BASE% -filemode"
+echo.
+echo  [i] Режим -filemode пишет события напрямую на диск во время замера.
+echo      Для пресета DiskIO/FileIO и ловли редких фризов лучше кольцевой буфер в RAM.
+set "LIMIT_IN="
+set /p "LIMIT_IN=Лимит записи в секундах (Enter = 30 сек, 0 = остановить вручную): "
+if defined LIMIT_IN set "LIMIT_IN=%LIMIT_IN:"=%"
+if not defined LIMIT_IN set "LIMIT_IN=30"
+set "LIMIT_BAD="
+for /f "delims=0123456789" %%X in ("%LIMIT_IN%") do set "LIMIT_BAD=1"
+if defined LIMIT_BAD (
+    echo  [!] Введено не число — используется безопасный лимит 30 сек.
+    set "LIMIT_SEC=30"
+) else (
+    set "LIMIT_SEC=%LIMIT_IN%"
+)
+
+:prepare_out
 :: Надёжное определение пути к Рабочему столу и временной метки без привязки к локали
 set "OUT_DIR="
 set "STAMP="
@@ -87,7 +129,7 @@ if not exist "%OUT_DIR%" mkdir "%OUT_DIR%" >nul 2>&1
 set "ETL_FILE=%OUT_DIR%\Yaro-%TRACE_TAG%-%STAMP%.etl"
 
 echo.
-echo  [*] Запуск записи (%TRACE_TAG%)...
+echo  [*] Запуск записи (%TRACE_TAG%, режим %TRACE_MODE%)...
 wpr.exe %WPR_ARGS%
 if errorlevel 1 (
     echo.
@@ -99,14 +141,37 @@ if errorlevel 1 (
 )
 
 echo.
+if /i "%TRACE_MODE%"=="MEMORY" goto :wait_memory
+if not "%LIMIT_SEC%"=="0" goto :wait_file_timed
 echo  ==========================================================================
-echo   ЗАПИСЬ ИДЁТ! Воспроизведите проблему / микрофриз (оптимально 15-30 сек).
-echo   Слишком длинный трейс (больше 1-2 минут) займёт много места на диске.
+echo   ЗАПИСЬ НА ДИСК (-filemode) ИДЁТ БЕЗ ЛИМИТА!
+echo   Остановите через 15-60 сек, чтобы трейс не раздул диск.
+echo  ==========================================================================
+echo.
+echo  Нажмите любую клавишу, чтобы ОСТАНОВИТЬ и сохранить трейс...
+pause >nul
+goto :stop_trace
+
+:wait_file_timed
+echo  ==========================================================================
+echo   ЗАПИСЬ НА ДИСК (-filemode) ИДЁТ (автостоп через %LIMIT_SEC% сек).
+echo   Нажмите любую клавишу раньше, чтобы остановить и сохранить сразу.
+echo  ==========================================================================
+echo.
+timeout /t %LIMIT_SEC%
+goto :stop_trace
+
+:wait_memory
+echo  ==========================================================================
+echo   ЗАПИСЬ В КОЛЬЦЕВОЙ БУФЕР RAM ИДЁТ! Диск не нагружается и не переполняется.
+echo   Спокойно дождитесь микрофриза и СРАЗУ нажмите любую клавишу — сохранятся
+echo   последние секунды до нажатия. (Буфер резервирует часть RAM на время записи.)
 echo  ==========================================================================
 echo.
 echo  Нажмите любую клавишу, чтобы ОСТАНОВИТЬ и сохранить трейс...
 pause >nul
 
+:stop_trace
 echo.
 echo  [*] Остановка и сохранение трейса (может занять 10-30 секунд)...
 wpr.exe -stop "%ETL_FILE%" "Yaro %TRACE_TAG% trace"

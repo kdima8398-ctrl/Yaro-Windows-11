@@ -197,9 +197,27 @@ foreach ($s in $disableSvcs) { Svc $s 4 }
 foreach ($s in 'RmSvc', 'IKEEXT', 'SharedAccess') { Svc $s 3 }
 Svc 'DPS' 2
 if ($Live) {
-  foreach ($s in $disableSvcs) { & sc.exe stop $s *> $null }
-  & sc.exe stop IKEEXT *> $null
-  if ($RemoveOneDrive) { & sc.exe stop CldFlt *> $null }
+  $stopNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  foreach ($s in $disableSvcs) { [void]$stopNames.Add($s) }
+  [void]$stopNames.Add('IKEEXT')
+  if ($RemoveOneDrive) { [void]$stopNames.Add('CldFlt') }
+  $toStop = [System.Collections.Generic.List[string]]::new()
+  try {
+    Add-Type -AssemblyName System.ServiceProcess -ErrorAction Stop
+    $allCtrls = @([System.ServiceProcess.ServiceController]::GetServices()) + @([System.ServiceProcess.ServiceController]::GetDevices())
+    try {
+      foreach ($c in $allCtrls) {
+        if ($stopNames.Contains($c.ServiceName) -and $c.Status -notin [System.ServiceProcess.ServiceControllerStatus]::Stopped, [System.ServiceProcess.ServiceControllerStatus]::StopPending) {
+          $toStop.Add($c.ServiceName)
+        }
+      }
+    } finally {
+      foreach ($c in $allCtrls) { $c.Dispose() }
+    }
+  } catch {
+    foreach ($s in $stopNames) { $toStop.Add($s) }
+  }
+  foreach ($s in $toStop) { & sc.exe stop $s *> $null }
 }
 # A disabled per-user template still creates a service instance at each sign-in if UserServiceFlags is 3.
 foreach ($tmpl in 'CDPUserSvc', 'PrintWorkflowUserSvc', 'OneSyncSvc', 'CloudBackupRestoreSvc') { Clear-YaroUserServiceTemplate $tmpl }
@@ -485,34 +503,38 @@ if ($ArgonPerformance) {
   # Short, variable CPU quantums with high foreground priority boost (0x26)
   Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl' 'Win32PrioritySeparation' '0x26'
   Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' 'GlobalTimerResolutionRequests' '1'
+  $nicKeywords = [System.Collections.Generic.List[string]]@('*WakeOnMagicPacket', '*WakeOnPattern')
+  if ($DisableNetworkCoalescing) { $nicKeywords.Add('*PacketCoalescing') }
   Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
     Where-Object { $_.PSChildName -match '^\d{4}$' } |
     ForEach-Object {
       $nicProps = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
       if (-not $nicProps) { return }
       $nicKey = "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\$($_.PSChildName)"
-      foreach ($kw in '*PacketCoalescing', '*WakeOnMagicPacket', '*WakeOnPattern') {
+      foreach ($kw in $nicKeywords) {
         if ($null -ne $nicProps.$kw -and [string]$nicProps.$kw -ne '0') {
           Set-YaroRegistryValue $nicKey $kw '0' 'REG_SZ'
         }
       }
     }
-  # Audio: prevent HDMI/DP/HDA idle sleep pops by zeroing PerformanceIdleTime
-  Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
-    Where-Object { $_.PSChildName -match '^\d{4}$' } |
-    ForEach-Object {
-      $pwrPath = Join-Path $_.PSPath 'PowerSettings'
-      if (Test-Path -LiteralPath $pwrPath -ErrorAction SilentlyContinue) {
-        $psProps = Get-ItemProperty -LiteralPath $pwrPath -Name 'PerformanceIdleTime' -ErrorAction SilentlyContinue
-        if ($psProps -and $null -ne $psProps.PerformanceIdleTime) {
-          try {
-            [Microsoft.Win32.Registry]::SetValue("HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}\$($_.PSChildName)\PowerSettings", 'PerformanceIdleTime', [byte[]]@(0,0,0,0), [Microsoft.Win32.RegistryValueKind]::Binary)
-          } catch { }
+  # Audio: optionally prevent HDMI/DP/HDA idle sleep pops by zeroing PerformanceIdleTime (opt-in)
+  if ($DisableAudioIdleSleep) {
+    Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
+      Where-Object { $_.PSChildName -match '^\d{4}$' } |
+      ForEach-Object {
+        $pwrPath = Join-Path $_.PSPath 'PowerSettings'
+        if (Test-Path -LiteralPath $pwrPath -ErrorAction SilentlyContinue) {
+          $psProps = Get-ItemProperty -LiteralPath $pwrPath -Name 'PerformanceIdleTime' -ErrorAction SilentlyContinue
+          if ($psProps -and $null -ne $psProps.PerformanceIdleTime) {
+            try {
+              [Microsoft.Win32.Registry]::SetValue("HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}\$($_.PSChildName)\PowerSettings", 'PerformanceIdleTime', [byte[]]@(0,0,0,0), [Microsoft.Win32.RegistryValueKind]::Binary)
+            } catch { }
+          }
         }
       }
-    }
-  # USB: disable device-level power saving only on S3/desktop hosts (keep intact for S0 Modern Standby S0ix)
-  if (-not (Test-YaroModernStandby)) {
+  }
+  # USB: optionally disable device-level power saving on S3/desktop hosts (opt-in; keep default for CPU Package C-states)
+  if ($DisableUsbPowerSaving -and -not (Test-YaroModernStandby)) {
     try {
       Get-CimInstance -Namespace 'root\wmi' -ClassName 'MSPower_DeviceEnable' -ErrorAction Stop |
         Where-Object { $_.InstanceName -like 'USB*' -and $_.Enable -eq $true } |
@@ -539,12 +561,14 @@ if ($ArgonPerformance) {
       if ($Live) { & logman.exe stop $lg -ets *> $null }
     }
   }
-  # Wi-Fi: disable RSC (Receive Segment Coalescing) to reduce wireless latency jitter
-  try {
-    Get-NetAdapter -ErrorAction Stop | Where-Object { $_.NdisPhysicalMedium -eq 9 } | ForEach-Object {
-      Disable-NetAdapterRsc -Name $_.Name -IPv4 -IPv6 -ErrorAction SilentlyContinue
-    }
-  } catch { }
+  # Wi-Fi: optionally disable RSC (Receive Segment Coalescing) only when requested (driver default lowers CPU load)
+  if ($DisableNetworkCoalescing) {
+    try {
+      Get-NetAdapter -ErrorAction Stop | Where-Object { $_.NdisPhysicalMedium -eq 9 } | ForEach-Object {
+        Disable-NetAdapterRsc -Name $_.Name -IPv4 -IPv6 -ErrorAction SilentlyContinue
+      }
+    } catch { }
+  }
   & fsutil.exe 8dot3name set 1 *> $null
   if ($LASTEXITCODE -ne 0) { Write-YaroFailure "turn off 8.3 short names (exit $LASTEXITCODE)" }
 }

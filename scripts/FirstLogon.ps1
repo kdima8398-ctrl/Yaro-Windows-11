@@ -16,16 +16,24 @@ Start-Transcript -Path (Join-Path $LogDir 'FirstLogon.log') -Append -ErrorAction
 "Yaro FirstLogon.ps1 started $(Get-Date) as $env:USERNAME"
 
 "== Current user settings"
-# On live runs, flush previously guessed Explorer folder views before enforcing NotSpecified.
+# On live runs, flush guessed Explorer folder views only once (when FolderType is not yet NotSpecified)
+# so re-running Yaro-Apply.cmd preserves user-customized folder layouts.
+$flushedBags = $false
 if (-not $Setup) {
-  foreach ($bagKey in 'Bags', 'BagMRU') {
-    $bagPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\$bagKey"
-    if (Test-Path -LiteralPath $bagPath) {
-      Remove-Item -LiteralPath $bagPath -Recurse -Force -ErrorAction SilentlyContinue
+  $folderTypeCur = [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell', 'FolderType', $null)
+  if ($folderTypeCur -cne 'NotSpecified') {
+    foreach ($bagKey in 'Bags', 'BagMRU') {
+      $bagPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\$bagKey"
+      if (Test-Path -LiteralPath $bagPath) {
+        Remove-Item -LiteralPath $bagPath -Recurse -Force -ErrorAction SilentlyContinue
+        $flushedBags = $true
+      }
     }
   }
 }
+$shellChangesBefore = $script:YaroShellChanges
 Set-YaroUserSettings 'HKCU'
+$shellChanged = $flushedBags -or ($script:YaroShellChanges -gt $shellChangesBefore)
 if ($Setup) {
   Set-YaroUserPolicies 'HKCU'
   Set-YaroMachinePerformance
@@ -49,11 +57,15 @@ if (-not $SetWallpaper) {
   Write-YaroFailure 'wallpaper script or image not found'
 }
 
-if (-not $Setup -and (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
-  Stop-Process -Name 'explorer' -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 600
-  if (-not (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
-    Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe')
+if (-not $Setup) {
+  if ($shellChanged -and (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
+    Stop-Process -Name 'explorer' -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 600
+    if (-not (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
+      Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe')
+    }
+  } elseif (-not $shellChanged) {
+    '  Explorer settings unchanged (folder views and shell preserved)'
   }
 }
 
