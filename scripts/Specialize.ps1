@@ -189,11 +189,13 @@ if ($DisableVPN)         { $disableSvcs.AddRange([string[]]@('RasMan', 'RasAuto'
 if ($RemoveOneDrive)     { $disableSvcs.AddRange([string[]]@('OneSyncSvc', 'CloudBackupRestoreSvc')) }
 if ($DisableSearchIndex) { $disableSvcs.Add('WSearch') }
 if ($RemoveIntelApp)     { $disableSvcs.Add('igccservice') }
-if ($DebloatEdge)        { $disableSvcs.AddRange([string[]]@('edgeupdate', 'edgeupdatem')) }
 if ($PauseUpdates)       { $disableSvcs.Add('UsoSvc') }
 if ($RemoveOneDrive)     { Svc 'CldFlt' 3 }
 
 foreach ($s in $disableSvcs) { Svc $s 4 }
+if (-not $PauseUpdates) {
+  foreach ($s in 'UsoSvc', 'wuauserv') { Svc $s 3 }
+}
 foreach ($s in 'RmSvc', 'IKEEXT', 'SharedAccess') { Svc $s 3 }
 Svc 'DPS' 2
 if ($Live) {
@@ -231,8 +233,8 @@ Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE' 'AllowOOBE
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE' 'DisablePrivacyExperience' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE' 'DisableOOBEUpdate' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE' 'HideOOBEUpdate' '1'
+$ux = 'HKLM\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
 if ($PauseUpdates) {
-  $ux = 'HKLM\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
   Set-YaroRegistryValue $ux 'FlightSettingsMaxPauseDays' '20000'
   Set-YaroRegistryValue $ux 'PauseUpdatesExpiryTime' '2077-01-01T00:00:00Z' 'REG_SZ'
   Set-YaroRegistryValue $ux 'PauseFeatureUpdatesStartTime' '2026-01-01T00:00:00Z' 'REG_SZ'
@@ -240,6 +242,16 @@ if ($PauseUpdates) {
   Set-YaroRegistryValue $ux 'PauseQualityUpdatesStartTime' '2026-01-01T00:00:00Z' 'REG_SZ'
   Set-YaroRegistryValue $ux 'PauseQualityUpdatesEndTime' '2077-01-01T00:00:00Z' 'REG_SZ'
   Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoUpdate' '1'
+} else {
+  foreach ($v in 'FlightSettingsMaxPauseDays', 'PauseUpdatesExpiryTime',
+                 'PauseFeatureUpdatesStartTime', 'PauseFeatureUpdatesEndTime',
+                 'PauseQualityUpdatesStartTime', 'PauseQualityUpdatesEndTime') {
+    Remove-YaroRegistryValue $ux $v
+  }
+  Remove-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoUpdate'
+  Remove-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'AUOptions'
+  Remove-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'DisableWindowsUpdateAccess'
+  Remove-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'DoNotConnectToWindowsUpdateInternetLocations'
 }
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate' '1'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry' '0'
@@ -446,8 +458,7 @@ if ($DisableSmartScreen) {
 
 # ---------- 8. Performance, memory, file system ----------
 "== Registry: performance"
-# Consolidate svchost processes (~55-60 total); PushToInstall is disabled above so its trigger cannot deadlock netsvcs.
-Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control' 'SvcHostSplitThresholdInKB' '0xffffffff'
+# Preserve Windows native svchost per-service isolation (do not force SvcHostSplitThresholdInKB = 0xffffffff).
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control' 'WaitToKillServiceTimeout' '5000' 'REG_SZ'
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager' 'DisableWpbtExecution' '1'
 Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled' '0'
@@ -816,9 +827,27 @@ try {
     $extraFolders += '\Microsoft\Windows\WindowsAI\ClickToDo', '\Microsoft\Windows\WindowsAI\Recall', '\Microsoft\Windows\WindowsAI\Settings'
   }
   if ($DisablePrinting) { $extraFolders += '\Microsoft\Windows\Printing' }
-  if ($PauseUpdates) { $extraFolders += '\Microsoft\Windows\UpdateOrchestrator', '\Microsoft\Windows\WindowsUpdate', '\Microsoft\Windows\WaaSMedic' }
+  $systemLockedOps = [System.Collections.Generic.List[string]]::new()
+  if ($PauseUpdates) {
+    $extraFolders += '\Microsoft\Windows\UpdateOrchestrator', '\Microsoft\Windows\WindowsUpdate', '\Microsoft\Windows\WaaSMedic'
+  } else {
+    foreach ($wuFolder in '\Microsoft\Windows\UpdateOrchestrator', '\Microsoft\Windows\WindowsUpdate', '\Microsoft\Windows\WaaSMedic') {
+      try {
+        $sub = $scheduler.GetFolder($wuFolder)
+        foreach ($t in $sub.GetTasks(1)) {
+          if (-not $t.Enabled) {
+            try { $t.Enabled = $true }
+            catch {
+              if ($Live -and $_.Exception.GetBaseException().HResult -eq 0x80070005) { $systemLockedOps.Add("ENABLE|$($t.Path)") }
+            }
+          }
+        }
+      } catch {
+        if ($Live -and $_.Exception.GetBaseException().HResult -eq 0x80070005) { $systemLockedOps.Add("ENABLE_FOLDER|$wuFolder") }
+      }
+    }
+  }
   if ($DisableSearchIndex) { $taskPaths = @($taskPaths) + '\Microsoft\Windows\Shell\IndexerAutomaticMaintenance' }
-  $systemLockedTasks = [System.Collections.Generic.List[string]]::new()
   foreach ($fPath in $extraFolders) {
     try {
       $subFolder = $scheduler.GetFolder($fPath)
@@ -826,11 +855,13 @@ try {
         if ($t.Enabled) {
           try { $t.Enabled = $false }
           catch {
-            if ($Live -and $_.Exception.GetBaseException().HResult -eq 0x80070005) { $systemLockedTasks.Add($t.Path) }
+            if ($Live -and $_.Exception.GetBaseException().HResult -eq 0x80070005) { $systemLockedOps.Add("DISABLE|$($t.Path)") }
           }
         }
       }
-    } catch { }
+    } catch {
+      if ($Live -and $_.Exception.GetBaseException().HResult -eq 0x80070005) { $systemLockedOps.Add("DISABLE_FOLDER|$fPath") }
+    }
   }
   # Defender's own tasks only fail while Defender is off. Windows may protect them, so a refusal is just a note.
   $quietTasks = @()
@@ -855,7 +886,7 @@ try {
       # A missing task or parent folder is normal across Windows editions.
       if ($hr -notin 0x80070002, 0x80070003) {
         if ($Live -and $hr -eq 0x80070005 -and $path -ne '\USER_ESRV_SVC_QUEENCREEK') {
-          $systemLockedTasks.Add($path)
+          $systemLockedOps.Add("DISABLE|$path")
         } elseif ($path -in $quietTasks) {
           "  NOTE scheduled task $path is protected by Windows; left as is"
         } else {
@@ -864,12 +895,12 @@ try {
       }
     }
   }
-  if ($Live -and $systemLockedTasks.Count -gt 0) {
+  if ($Live -and $systemLockedOps.Count -gt 0) {
     $listFile = Join-Path $LogDir 'pending-tasks.txt'
     $resFile = Join-Path $LogDir 'pending-tasks-result.txt'
     $helperName = 'YaroDisableSystemTasks'
     try {
-      [IO.File]::WriteAllLines($listFile, $systemLockedTasks, [Text.UTF8Encoding]::new($false))
+      [IO.File]::WriteAllLines($listFile, $systemLockedOps, [Text.UTF8Encoding]::new($false))
       Remove-Item -LiteralPath $resFile -Force -ErrorAction SilentlyContinue
       $td = $scheduler.NewTask(0)
       $td.Settings.DisallowStartIfOnBatteries = $false
@@ -880,52 +911,53 @@ try {
       $act.Path = Join-Path $PSHOME 'powershell.exe'
       $listEsc = $listFile.Replace("'", "''")
       $resEsc = $resFile.Replace("'", "''")
-      $act.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder(''\'');$r=New-Object System.Collections.Generic.List[string];Get-Content -LiteralPath ''' + $listEsc + ''' -Encoding UTF8|ForEach-Object{try{$t=$f.GetTask($_);if($t.Enabled){$t.Enabled=$false};$st=if($f.GetTask($_).Enabled){''ENABLED''}else{''DISABLED''};$r.Add($_+''|''+$st)}catch{$r.Add($_+''|ERR'')}};[IO.File]::WriteAllLines(''' + $resEsc + ''',$r,[Text.UTF8Encoding]::new($false))"'
+      $act.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder(''\'');$r=New-Object System.Collections.Generic.List[string];Get-Content -LiteralPath ''' + $listEsc + ''' -Encoding UTF8|ForEach-Object{$kv=$_ -split ''\|'',2;if($kv.Count -ne 2){return};$op=$kv[0];$p=$kv[1];try{if($op -eq ''DISABLE''){$t=$f.GetTask($p);if($t.Enabled){$t.Enabled=$false};$st=if($f.GetTask($p).Enabled){''ENABLED''}else{''DISABLED''}}elseif($op -eq ''ENABLE''){$t=$f.GetTask($p);if(-not $t.Enabled){$t.Enabled=$true};$st=if($f.GetTask($p).Enabled){''ENABLED''}else{''DISABLED''}}elseif($op -eq ''DISABLE_FOLDER''){$sf=$s.GetFolder($p);$rem=0;foreach($t in $sf.GetTasks(1)){if($t.Enabled){$t.Enabled=$false};if($sf.GetTask($t.Name).Enabled){$rem++}};$st=if($rem -eq 0){''DISABLED''}else{''ENABLED''}}elseif($op -eq ''ENABLE_FOLDER''){$sf=$s.GetFolder($p);$rem=0;foreach($t in $sf.GetTasks(1)){if(-not $t.Enabled){$t.Enabled=$true};if(-not $sf.GetTask($t.Name).Enabled){$rem++}};$st=if($rem -eq 0){''ENABLED''}else{''DISABLED''}}else{$st=''ERR''};$r.Add($_+''|''+$st)}catch{$r.Add($_+''|ERR'')}};[IO.File]::WriteAllLines(''' + $resEsc + ''',$r,[Text.UTF8Encoding]::new($false))"'
       $regTask = $folder.RegisterTaskDefinition($helperName, $td, 6, 'S-1-5-18', $null, 5)
       [void]$regTask.Run($null)
       for ($w = 0; $w -lt 50 -and $regTask.State -eq 4; $w++) { Start-Sleep -Milliseconds 200 }
       $sysResults = @{}
       if (Test-Path -LiteralPath $resFile -PathType Leaf) {
         foreach ($line in (Get-Content -LiteralPath $resFile -Encoding UTF8 -ErrorAction SilentlyContinue)) {
-          $parts = $line -split '\|', 2
-          if ($parts.Count -eq 2) { $sysResults[$parts[0]] = $parts[1] }
+          $parts = $line -split '\|', 3
+          if ($parts.Count -eq 3) { $sysResults["$($parts[0])|$($parts[1])"] = $parts[2] }
         }
       }
-      $disabledCount = 0
+      $okCount = 0
       $unknownCount = 0
-      foreach ($p in $systemLockedTasks) {
-        $state = if ($sysResults.ContainsKey($p)) { $sysResults[$p] } else { 'UNKNOWN' }
-        if ($state -eq 'UNKNOWN') {
+      foreach ($entry in $systemLockedOps) {
+        $kv = $entry -split '\|', 2
+        $op = $kv[0]; $p = $kv[1]
+        $want = if ($op -like 'ENABLE*') { 'ENABLED' } else { 'DISABLED' }
+        $state = if ($sysResults.ContainsKey($entry)) { $sysResults[$entry] } else { 'UNKNOWN' }
+        if ($state -eq 'UNKNOWN' -and $op -in 'DISABLE', 'ENABLE') {
           try { $state = if ($folder.GetTask($p).Enabled) { 'ENABLED' } else { 'DISABLED' } } catch { $state = 'UNKNOWN' }
         }
-        if ($state -eq 'DISABLED') {
-          $disabledCount++
+        if ($state -eq $want) {
+          $okCount++
         } elseif ($p -in $quietTasks) {
           "  NOTE scheduled task $p is protected by Windows; left as is"
         } elseif ($state -eq 'UNKNOWN') {
           $unknownCount++
           Write-YaroFailure "scheduled task $p status unavailable after SYSTEM pass"
         } else {
-          Write-YaroFailure "scheduled task $p stayed enabled after SYSTEM pass"
+          Write-YaroFailure "scheduled task $p did not reach $want after SYSTEM pass (got $state)"
         }
       }
-      if ($disabledCount -gt 0 -or $unknownCount -gt 0) {
-        "  disabled $disabledCount/$($systemLockedTasks.Count) SYSTEM-ACL scheduled tasks (unknown: $unknownCount)"
+      if ($okCount -gt 0 -or $unknownCount -gt 0) {
+        "  updated $okCount/$($systemLockedOps.Count) SYSTEM-ACL scheduled tasks (unknown: $unknownCount)"
       }
     } catch {
-      "  NOTE could not disable SYSTEM-ACL tasks: $($_.Exception.Message)"
+      "  NOTE could not update SYSTEM-ACL tasks: $($_.Exception.Message)"
     } finally {
       try { $folder.DeleteTask($helperName, 0) } catch { }
       Remove-Item -LiteralPath $listFile, $resFile -Force -ErrorAction SilentlyContinue
     }
   }
   $checkOneDriveTasks = Test-YaroOneDriveInactive
-  if ($DebloatEdge -or $checkOneDriveTasks) {
+  if ($checkOneDriveTasks) {
     foreach ($t in $folder.GetTasks(1)) {
       if (-not $t.Enabled) { continue }
-      if ($DebloatEdge -and $t.Name -like 'MicrosoftEdgeUpdateTaskMachine*') {
-        try { $t.Enabled = $false } catch { }
-      } elseif ($checkOneDriveTasks -and ($t.Name -like 'OneDrive Standalone Update Task*' -or ($t.Name -like 'OneDrive Reporting Task-S-1-*' -and (Test-YaroOneDriveReportingTask $t)))) {
+      if ($t.Name -like 'OneDrive Standalone Update Task*' -or ($t.Name -like 'OneDrive Reporting Task-S-1-*' -and (Test-YaroOneDriveReportingTask $t))) {
         try {
           $t.Enabled = $false
           "  disabled $($t.Name)"

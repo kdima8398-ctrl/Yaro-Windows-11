@@ -10,10 +10,12 @@ if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "YAR
 
 set "YARO_CHECK_ONLY="
 set "YARO_NO_PAUSE="
+set "YARO_ALLOW_FALLBACK="
 :parse_args
 if "%~1"=="" goto :args_done
 if /i "%~1"=="-CheckOnly" set "YARO_CHECK_ONLY=1"
 if /i "%~1"=="-NoPause" set "YARO_NO_PAUSE=1"
+if /i "%~1"=="-AllowUdpFallback" set "YARO_ALLOW_FALLBACK=1"
 shift
 goto :parse_args
 :args_done
@@ -31,12 +33,14 @@ param(
   [string]$ApplyId,
   [string]$AdapterGuid,
   [switch]$CheckOnly,
-  [switch]$NoPause
+  [switch]$NoPause,
+  [switch]$AllowUdpFallback
 )
 
 $ErrorActionPreference = 'Stop'
 if ($env:YARO_CHECK_ONLY -eq '1') { $CheckOnly = $true }
 if ($env:YARO_NO_PAUSE -eq '1') { $NoPause = $true }
+if ($env:YARO_ALLOW_FALLBACK -eq '1') { $AllowUdpFallback = $true }
 
 try {
   $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -381,18 +385,22 @@ function Test-DoHEndpoint {
   }
 }
 
+$script:CurlExePath = Join-Path $env:SystemRoot 'System32\curl.exe'
+$script:HasCurlExe = Test-Path -LiteralPath $script:CurlExePath -PathType Leaf
+$script:CurlHasHttp2 = $false
+if ($script:HasCurlExe) {
+  $script:CurlHasHttp2 = (((& $script:CurlExePath --version 2>$null) -join ' ') -match '(?i)\bHTTP2\b')
+}
+
 function Test-DoHHttpQuery {
   param(
     [string]$ServerIp,
     [string]$Url,
     [bool]$Http2Only = $false
   )
-  $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-  if (-not (Test-Path -LiteralPath $curl -PathType Leaf)) {
-    return [pscustomobject]@{ Status = 'NO_CURL'; Code = '' }
+  if (-not $script:HasCurlExe) {
+    return [pscustomobject]@{ Status = 'UNVERIFIED_NO_CURL'; Code = ''; RttMs = $null }
   }
-  $curlVer = ((& $curl --version 2>$null) -join ' ')
-  $hasHttp2 = ($curlVer -match '(?i)\bHTTP2\b')
   $hostName = ([Uri]$Url).Host
   $b64 = [Convert]::ToBase64String((New-DnsQueryBytes 'example.com' 0x4242)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
   $sep = if ($Url -match '\?') { '&' } else { '?' }
@@ -400,22 +408,31 @@ function Test-DoHHttpQuery {
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ("yaro_doh_{0}.bin" -f [Guid]::NewGuid().ToString('N'))
   try {
     $curlArgs = @()
-    if ($hasHttp2) { $curlArgs += '--http2' }
-    $curlArgs += @('-sS', '-m', '3', '--resolve', "${hostName}:443:${ServerIp}", '-H', 'Accept: application/dns-message', '-o', $tmp, '-w', '%{http_code}', $queryUrl)
-    $code = & $curl @curlArgs 2>$null
+    if ($script:CurlHasHttp2) { $curlArgs += '--http2' }
+    $curlArgs += @('-sS', '-m', '3', '--resolve', "${hostName}:443:${ServerIp}", '-H', 'Accept: application/dns-message', '-o', $tmp, '-w', '%{http_code}|%{time_total}', $queryUrl)
+    $rawOut = (& $script:CurlExePath @curlArgs 2>$null) -join ''
+    $parts = $rawOut -split '\|', 2
+    $code = if ($parts.Count -ge 1) { $parts[0].Trim() } else { '' }
+    $rttMs = $null
+    if ($parts.Count -ge 2) {
+      $secVal = 0.0
+      if ([double]::TryParse($parts[1].Trim(), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$secVal)) {
+        $rttMs = [math]::Round($secVal * 1000.0, 1)
+      }
+    }
     if ($LASTEXITCODE -eq 0 -and $code -eq '200' -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {
       $resp = [IO.File]::ReadAllBytes($tmp)
       if ($resp.Length -ge 12 -and $resp[0] -eq 0x42 -and $resp[1] -eq 0x42 -and (($resp[3] -band 0x0F) -eq 0)) {
-        return [pscustomobject]@{ Status = 'OK'; Code = '200' }
+        return [pscustomobject]@{ Status = 'OK'; Code = '200'; RttMs = $rttMs }
       }
     }
-    if ($Http2Only -and -not $hasHttp2 -and $code -eq '505') {
-      # Built-in Windows curl without HTTP/2 triggers HTTP 505 on HTTP/2-only endpoints (e.g. Quad9); TLS identity is verified separately.
-      return [pscustomobject]@{ Status = 'HTTP2_ONLY_505'; Code = '505' }
+    if ($Http2Only -and -not $script:CurlHasHttp2 -and $code -eq '505') {
+      # Built-in Windows curl without HTTP/2 gets HTTP 505 from HTTP/2-only endpoints (e.g. Quad9).
+      return [pscustomobject]@{ Status = 'UNVERIFIED_HTTP2'; Code = '505'; RttMs = $null }
     }
-    return [pscustomobject]@{ Status = 'FAIL'; Code = [string]$code }
+    return [pscustomobject]@{ Status = 'FAIL'; Code = [string]$code; RttMs = $null }
   } catch {
-    return [pscustomobject]@{ Status = 'FAIL'; Code = '' }
+    return [pscustomobject]@{ Status = 'FAIL'; Code = ''; RttMs = $null }
   } finally {
     if (Test-Path -LiteralPath $tmp -ErrorAction SilentlyContinue) {
       Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
@@ -451,7 +468,8 @@ function Get-DnsProviders {
 function Apply-DnsSelection {
   param(
     [string]$SelectionId,
-    [string]$TargetGuidLower
+    [string]$TargetGuidLower,
+    [bool]$AllowFallback = $false
   )
 
   # Resolve target adapter directly by GUID first so a brief link drop does not fail elevation.
@@ -510,10 +528,10 @@ function Apply-DnsSelection {
   if ($httpRes.Status -eq 'FAIL') {
     throw "Сервер $probeIp не вернул валидный DNS-ответ по HTTPS (HTTP $($httpRes.Code)) для $($provider.DoH)."
   }
-  if ($httpRes.Status -eq 'NO_CURL') {
-    Write-Host '  [i]  curl.exe отсутствует — HTTPS-ответ не проверен, TLS-сертификат подтверждён.' -ForegroundColor DarkGray
-  } elseif ($httpRes.Status -eq 'HTTP2_ONLY_505') {
-    Write-Host '  [i]  Штатный curl без HTTP/2 получил HTTP 505 от HTTP/2-only сервера — TLS-сертификат подтверждён.' -ForegroundColor DarkGray
+  if ($httpRes.Status -eq 'UNVERIFIED_NO_CURL') {
+    Write-Host '  [!]  DoH HTTPS: не проверено (curl.exe отсутствует) — подтверждён TLS-сертификат; ответ проверится через Dnscache.' -ForegroundColor Yellow
+  } elseif ($httpRes.Status -eq 'UNVERIFIED_HTTP2') {
+    Write-Host '  [!]  DoH HTTPS: не проверено (HTTP 505 — встроенный curl без HTTP/2) — подтверждён TLS-сертификат; ответ проверится через Dnscache.' -ForegroundColor Yellow
   }
 
   # Save exact pre-change adapter and touched global DoH settings for rollback.
@@ -529,14 +547,14 @@ function Apply-DnsSelection {
   $touchedAdapter = $false
 
   try {
-    # 2. Register or update DoH template globally
+    # 2. Register or update DoH template globally (strict AllowFallbackToUdp = $false by default)
     foreach ($ip in $allIps) {
       $existing = $globalDohSnap[$ip]
       if (-not $existing) {
-        Add-DnsClientDohServerAddress -ServerAddress $ip -DohTemplate $provider.DoH -AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction Stop | Out-Null
+        Add-DnsClientDohServerAddress -ServerAddress $ip -DohTemplate $provider.DoH -AllowFallbackToUdp:$AllowFallback -AutoUpgrade $true -ErrorAction Stop | Out-Null
         $touchedGlobal.Add($ip)
-      } elseif ($existing.DohTemplate -ne $provider.DoH) {
-        Set-DnsClientDohServerAddress -ServerAddress $ip -DohTemplate $provider.DoH -AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction SilentlyContinue | Out-Null
+      } elseif ($existing.DohTemplate -ne $provider.DoH -or [bool]$existing.AllowFallbackToUdp -ne $AllowFallback -or -not [bool]$existing.AutoUpgrade) {
+        Set-DnsClientDohServerAddress -ServerAddress $ip -DohTemplate $provider.DoH -AllowFallbackToUdp:$AllowFallback -AutoUpgrade $true -ErrorAction Stop | Out-Null
         $touchedGlobal.Add($ip)
       }
     }
@@ -587,18 +605,26 @@ function Apply-DnsSelection {
     if ($missingDoh.Count -gt 0) {
       throw "Не удалось подтвердить DoH для адресов: $($missingDoh -join ', ')"
     }
+    foreach ($ip in $allIps) {
+      $gCheck = Get-DnsClientDohServerAddress -ServerAddress $ip -ErrorAction Stop
+      if ([bool]$gCheck.AllowFallbackToUdp -ne $AllowFallback) {
+        throw "Не удалось подтвердить режим AllowFallbackToUdp=$AllowFallback для $ip."
+      }
+    }
     $qType = if ($useV6Test) { 'AAAA' } else { 'A' }
-    $resolved = Resolve-DnsName -Name 'example.com' -Type $qType -ErrorAction Stop
-    if (-not $resolved) { throw 'Системный DNS-резолв не вернул ответ.' }
+    $resolved = @(Resolve-DnsName -Name 'example.com' -Type $qType -DnsOnly -ErrorAction Stop | Where-Object { $_.IPAddress })
+    if ($resolved.Count -eq 0) { throw 'Системный DNS-резолв не вернул IP-адрес ответа.' }
 
+    $fallbackText = if ($AllowFallback) { 'разрешён откат на UDP' } else { 'строгий, без отката на UDP' }
+    $httpLabel = if ($httpRes.Status -eq 'OK') { "OK ($($httpRes.RttMs) ms)" } else { 'не проверено через curl — подтверждено Dnscache' }
     Write-Host "  [OK] IPv4 DNS : $($cur4 -join ', ')" -ForegroundColor Green
     if ($applyV6) {
       Write-Host "  [OK] IPv6 DNS : $($cur6 -join ', ')" -ForegroundColor Green
     } else {
       Write-Host '  [i]  IPv6-интернет не активен или отключён — применены только IPv4 адреса.' -ForegroundColor DarkGray
     }
-    Write-Host "  [OK] DoH      : On (automatic template) -> $($provider.DoH) (TLS/HTTPS: $($httpRes.Status))" -ForegroundColor Green
-    Write-Host '  [OK] Проверка : системный DNS-резолв работает штатно.' -ForegroundColor Green
+    Write-Host "  [OK] DoH      : On (automatic template, $fallbackText) -> $($provider.DoH)" -ForegroundColor Green
+    Write-Host "  [OK] HTTPS/DNS: $httpLabel | ответ example.com -> $($resolved[0].IPAddress)" -ForegroundColor Green
   } catch {
     Write-Host "  [!] Ошибка проверки — выполняю откат к прежним настройкам DNS..." -ForegroundColor Yellow
     if ($touchedAdapter) {
@@ -619,7 +645,7 @@ function Apply-DnsSelection {
 # Handle elevated child execution directly
 if ($ApplyId) {
   try {
-    Apply-DnsSelection -SelectionId $ApplyId -TargetGuidLower $AdapterGuid
+    Apply-DnsSelection -SelectionId $ApplyId -TargetGuidLower $AdapterGuid -AllowFallback ([bool]$AllowUdpFallback)
     Pause-IfInteractive 'Готово. Нажмите Enter для закрытия окна...'
     exit 0
   } catch {
@@ -657,7 +683,7 @@ if ($adapter.OtherAdapters.Count -gt 0) {
   Write-Host ("  [i] Ещё активны : {0} (настройки меняются только для '{1}')" -f ($adapter.OtherAdapters -join ', '), $adapter.Name) -ForegroundColor DarkGray
 }
 Write-Host '----------------------------------------------------------------------------' -ForegroundColor DarkGray
-Write-Host '  Идёт замер задержек (по 5 реальным доменам + прямой TLS DoH на IP:443)...'
+Write-Host '  Идёт замер задержек (UDP 53 по 5 доменам + TCP 443/TLS + полный DoH HTTPS)...'
 Write-Host ''
 
 $domains = @('google.com', 'cloudflare.com', 'github.com', 'steampowered.com', 'wikipedia.org')
@@ -670,18 +696,20 @@ if ($nativeIp4) {
   Write-Host -NoNewline ("  Проверяю: {0,-24}`r" -f 'Родной (Роутер / DHCP)')
   $u4 = Measure-DnsUdpLatency -ServerIp $nativeIp4 -Domains $domains
   $rows.Add([pscustomobject]@{
-    Index     = 0
-    Id        = 'dhcp'
-    IsNative  = $true
-    IsCurrent = (-not $adapter.IsStatic)
-    Name      = 'Родной (Роутер / DHCP)'
-    IPv4      = $nativeIp4
-    Udp4Med   = if ($u4) { $u4.MedianMs } else { 9999.0 }
-    Udp4Min   = if ($u4) { $u4.MinMs } else { 9999.0 }
-    Udp6Med   = $null
-    DohMs     = $null
-    Filter    = 'Нет шифрования DoH'
-    Provider  = $null
+    Index        = 0
+    Id           = 'dhcp'
+    IsNative     = $true
+    IsCurrent    = (-not $adapter.IsStatic)
+    Name         = 'Родной (Роутер / DHCP)'
+    IPv4         = $nativeIp4
+    Udp4Med      = if ($u4) { $u4.MedianMs } else { 9999.0 }
+    Udp4Min      = if ($u4) { $u4.MinMs } else { 9999.0 }
+    Udp6Med      = $null
+    Tcp443Ms     = $null
+    DohHttpsMs   = $null
+    DohStatus    = 'NONE'
+    Filter       = 'Нет шифрования DoH'
+    Provider     = $null
   })
 }
 
@@ -690,35 +718,40 @@ foreach ($p in $providers) {
   Write-Host -NoNewline ("  Проверяю: {0,-24}`r" -f $p.Name)
   $u4 = Measure-DnsUdpLatency -ServerIp $p.IPv4[0] -Domains $domains
   $u6 = if ($adapter.HasIPv6Net) { Measure-DnsUdpLatency -ServerIp $p.IPv6[0] -Domains $domains } else { $null }
-  $doh = Test-DoHEndpoint -ServerIp $p.IPv4[0] -Url $p.DoH
+  $tls = Test-DoHEndpoint -ServerIp $p.IPv4[0] -Url $p.DoH
+  $dohQ = if ($tls) { Test-DoHHttpQuery -ServerIp $p.IPv4[0] -Url $p.DoH -Http2Only $p.Http2Only } else { [pscustomobject]@{ Status = 'FAIL'; Code = ''; RttMs = $null } }
   $isCur = ($adapter.IsStatic -and $adapter.IPv4Dns.Count -gt 0 -and ($adapter.IPv4Dns[0] -eq $p.IPv4[0]))
 
   $rows.Add([pscustomobject]@{
-    Index     = $idx
-    Id        = $p.Id
-    IsNative  = $false
-    IsCurrent = $isCur
-    Name      = $p.Name
-    IPv4      = $p.IPv4[0]
-    Udp4Med   = if ($u4) { $u4.MedianMs } else { 9999.0 }
-    Udp4Min   = if ($u4) { $u4.MinMs } else { 9999.0 }
-    Udp6Med   = if ($u6) { $u6.MedianMs } else { $null }
-    DohMs     = if ($doh) { $doh.TcpMs } else { $null }
-    Filter    = $p.Filter
-    Provider  = $p
+    Index        = $idx
+    Id           = $p.Id
+    IsNative     = $false
+    IsCurrent    = $isCur
+    Name         = $p.Name
+    IPv4         = $p.IPv4[0]
+    Udp4Med      = if ($u4) { $u4.MedianMs } else { 9999.0 }
+    Udp4Min      = if ($u4) { $u4.MinMs } else { 9999.0 }
+    Udp6Med      = if ($u6) { $u6.MedianMs } else { $null }
+    Tcp443Ms     = if ($tls) { $tls.TcpMs } else { $null }
+    DohHttpsMs   = if ($dohQ.Status -eq 'OK') { $dohQ.RttMs } else { $null }
+    DohStatus    = $dohQ.Status
+    Filter       = $p.Filter
+    Provider     = $p
   })
   $idx++
 }
 Write-Host ("{0,-48}" -f ' ')
 
+# Rank DoH-ready providers by actual DoH HTTPS RTT first (when verified), then TCP 443/TLS, then UDP4.
 $sorted = @($rows | Sort-Object -Property `
+  @{Expression={ if ($_.IsNative) { 0 } elseif ($_.DohStatus -eq 'OK') { 1 } elseif ($_.DohStatus -like 'UNVERIFIED_*' -and $null -ne $_.Tcp443Ms) { 2 } elseif ($null -ne $_.Tcp443Ms) { 3 } else { 4 } }; Descending=$false}, `
+  @{Expression={ if ($null -ne $_.DohHttpsMs) { $_.DohHttpsMs } elseif ($null -ne $_.Tcp443Ms) { $_.Tcp443Ms } else { $_.Udp4Med } }; Descending=$false}, `
   @{Expression={ $_.Udp4Med }; Descending=$false}, `
-  @{Expression={ if ($null -ne $_.DohMs) { $_.DohMs } else { 9999.0 } }; Descending=$false}, `
   @{Expression={ if ($_.Provider -and $_.Provider.BuiltIn) { 0 } else { 1 } }; Descending=$false})
 
 # Print clean aligned results table
-Write-Host ('  {0,-4} {1,-23} {2,-16} {3,9} {4,8} {5,8} {6,-22}' -f '#', 'Сервер', 'IPv4', 'IPv4 ms', 'IPv6 ms', 'DoH 443', 'Фильтрация') -ForegroundColor Yellow
-Write-Host ('  ' + ('-' * 97)) -ForegroundColor DarkGray
+Write-Host ('  {0,-4} {1,-23} {2,-16} {3,8} {4,8} {5,8} {6,10} {7,-22}' -f '#', 'Сервер', 'IPv4', 'UDP4 ms', 'IPv6 ms', 'TCP443', 'DoH HTTPS', 'Фильтрация') -ForegroundColor Yellow
+Write-Host ('  ' + ('-' * 107)) -ForegroundColor DarkGray
 
 $numberedChoices = @{}
 $menuNum = 1
@@ -726,13 +759,23 @@ foreach ($r in $sorted) {
   $tag = if ($r.IsNative) { 'DHCP' } else { [string]$menuNum; $numberedChoices[[string]$menuNum] = $r; $menuNum++ }
   $v4Str = if ($r.Udp4Med -lt 9999) { ('{0:N1} ms' -f $r.Udp4Med) } else { 'таймаут' }
   $v6Str = if ($null -ne $r.Udp6Med) { ('{0:N1} ms' -f $r.Udp6Med) } elseif ($adapter.HasIPv6Net -and -not $r.IsNative) { 'таймаут' } else { '-' }
-  $dohStr = if ($null -ne $r.DohMs) { ('{0:N1} ms' -f $r.DohMs) } else { '-' }
+  $tcpStr = if ($null -ne $r.Tcp443Ms) { ('{0:N1} ms' -f $r.Tcp443Ms) } else { '-' }
+  $dohStr = switch ($r.DohStatus) {
+    'OK'                 { if ($null -ne $r.DohHttpsMs) { '{0:N1} ms' -f $r.DohHttpsMs } else { 'OK' } }
+    'UNVERIFIED_HTTP2'   { 'не пров(H2)' }
+    'UNVERIFIED_NO_CURL' { 'не пров.' }
+    'NONE'               { '-' }
+    default              { 'ошибка' }
+  }
   $dispName = $r.Name + $(if ($r.IsCurrent) { ' [*]' } else { '' })
   $color = if ($r.IsCurrent) { 'Cyan' } elseif ($r.IsNative) { 'Gray' } else { 'White' }
-  Write-Host ('  {0,-4} {1,-23} {2,-16} {3,9} {4,8} {5,8} {6,-22}' -f $tag, $dispName, $r.IPv4, $v4Str, $v6Str, $dohStr, $r.Filter) -ForegroundColor $color
+  Write-Host ('  {0,-4} {1,-23} {2,-16} {3,8} {4,8} {5,8} {6,10} {7,-22}' -f $tag, $dispName, $r.IPv4, $v4Str, $v6Str, $tcpStr, $dohStr, $r.Filter) -ForegroundColor $color
 }
 
-$winner = $sorted | Where-Object { -not $_.IsNative -and $_.Udp4Med -lt 9999 -and $null -ne $_.DohMs } | Select-Object -First 1
+$winner = $sorted | Where-Object { -not $_.IsNative -and $_.DohStatus -eq 'OK' -and $null -ne $_.Tcp443Ms } | Select-Object -First 1
+if (-not $winner) {
+  $winner = $sorted | Where-Object { -not $_.IsNative -and $null -ne $_.Tcp443Ms -and $_.DohStatus -ne 'FAIL' } | Select-Object -First 1
+}
 if (-not $winner) {
   $winner = $sorted | Where-Object { -not $_.IsNative -and $_.Udp4Med -lt 9999 } | Select-Object -First 1
 }
@@ -751,11 +794,13 @@ if ($nativeRow -and $nativeRow.Udp4Med -lt 9999) {
   $cacheNote = if ($nativeRow.Udp4Med -lt 4.0) { 'локальный кэш роутера, без DoH' } else { 'без DoH' }
   Write-Host ("  Родной DNS ({0}) : {1:N1} ms  ({2})" -f $nativeRow.IPv4, $nativeRow.Udp4Med, $cacheNote)
 }
-$dohInfo = if ($null -ne $winner.DohMs) { ('DoH TCP/TLS {0:N1} ms' -f $winner.DohMs) } else { 'DoH TLS n/a' }
-Write-Host ("  Быстрейший (UDP+DoH) : {0} — UDP {1:N1} ms, {2} ({3})" -f $wp.Name, $winner.Udp4Med, $dohInfo, $wp.Filter) -ForegroundColor Green
+$tcpInfo = if ($null -ne $winner.Tcp443Ms) { ('TCP443 {0:N1} ms' -f $winner.Tcp443Ms) } else { 'TCP443 n/a' }
+$dohInfo = if ($null -ne $winner.DohHttpsMs) { ('DoH HTTPS {0:N1} ms' -f $winner.DohHttpsMs) } elseif ($winner.DohStatus -like 'UNVERIFIED_*') { 'DoH HTTPS не пров.' } else { 'DoH n/a' }
+$modeInfo = if ($AllowUdpFallback) { 'с откатом на UDP' } else { 'строгий, без отката на UDP' }
+Write-Host ("  Быстрейший (DoH)     : {0} — {1}, {2}, UDP {3:N1} ms ({4})" -f $wp.Name, $dohInfo, $tcpInfo, $winner.Udp4Med, $wp.Filter) -ForegroundColor Green
 Write-Host ("    IPv4 : {0}" -f ($wp.IPv4 -join ', '))
 Write-Host ("    IPv6 : {0}" -f ($wp.IPv6 -join ', '))
-Write-Host ("    DoH  : {0}  [On (automatic)]" -f $wp.DoH)
+Write-Host ("    DoH  : {0}  [On automatic, {1}]" -f $wp.DoH, $modeInfo)
 if ($winner.IsCurrent -and $dohStatusText -like 'Включён*') {
   Write-Host '  [i] Этот быстрый DNS и DoH уже активны на вашем адаптере.' -ForegroundColor Cyan
 }
@@ -765,30 +810,41 @@ if ($CheckOnly) {
   exit 0
 }
 
-Write-Host ''
-Write-Host "  Сменить DNS на самый быстрый ($($wp.Name)) + включить DoH автоматически?" -ForegroundColor White
-Write-Host '  [Д / Y] Да   |   [Н / N] Нет (выйти)   |   [1-10] Выбрать другой   |   [0] Сбросить на авто (DHCP)' -ForegroundColor Gray
-Write-Host '  (Подсказка: следите за раскладкой — латинская Y и русская Н на одной клавише!)' -ForegroundColor DarkGray
-$choice = (Read-Host '  Ваш выбор').Trim()
-
 $selectedId = $null
-if ($choice -match '^(?i:y|yes|д|да)$') {
-  $selectedId = $wp.Id
-} elseif ($choice -eq '0') {
-  $selectedId = 'dhcp'
-} elseif ($numberedChoices.ContainsKey($choice)) {
-  $selectedId = $numberedChoices[$choice].Id
-} else {
+while ($true) {
+  $modeLabel = if ($AllowUdpFallback) { 'С откатом на UDP (Fallback=True)' } else { 'Строгий DoH (без отката на открытый UDP)' }
   Write-Host ''
-  Write-Host '  Отменено. Настройки сети НЕ изменены.' -ForegroundColor Yellow
-  Pause-IfInteractive
-  exit 0
+  Write-Host "  Сменить DNS на самый быстрый ($($wp.Name)) + включить DoH автоматически?" -ForegroundColor White
+  Write-Host "  Режим DoH: $modeLabel" -ForegroundColor Cyan
+  Write-Host '  [Д / Y] Да   |   [Н / N] Нет   |   [1-10] Другой   |   [F] Переключить режим DoH   |   [0] Авто (DHCP)' -ForegroundColor Gray
+  Write-Host '  (Подсказка: следите за раскладкой — латинская Y и русская Н на одной клавише!)' -ForegroundColor DarkGray
+  $choice = (Read-Host '  Ваш выбор').Trim()
+
+  if ($choice -match '^(?i:f|а)$') {
+    $AllowUdpFallback = (-not [bool]$AllowUdpFallback)
+    continue
+  }
+  if ($choice -match '^(?i:y|yes|д|да)$') {
+    $selectedId = $wp.Id
+    break
+  } elseif ($choice -eq '0') {
+    $selectedId = 'dhcp'
+    break
+  } elseif ($numberedChoices.ContainsKey($choice)) {
+    $selectedId = $numberedChoices[$choice].Id
+    break
+  } else {
+    Write-Host ''
+    Write-Host '  Отменено. Настройки сети НЕ изменены.' -ForegroundColor Yellow
+    Pause-IfInteractive
+    exit 0
+  }
 }
 
 Write-Host ''
 if (Test-IsAdmin) {
   try {
-    Apply-DnsSelection -SelectionId $selectedId -TargetGuidLower $adapter.GuidLower
+    Apply-DnsSelection -SelectionId $selectedId -TargetGuidLower $adapter.GuidLower -AllowFallback ([bool]$AllowUdpFallback)
     Pause-IfInteractive 'Готово. Нажмите Enter для выхода...'
     exit 0
   } catch {
@@ -809,13 +865,14 @@ if (Test-IsAdmin) {
   $guidEsc = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($adapter.GuidLower)
   $psExe   = Join-Path $PSHOME 'powershell.exe'
   $noPauseArg = if ($NoPause) { ' -NoPause' } else { '' }
+  $fallbackArg = if ($AllowUdpFallback) { ' -AllowUdpFallback' } else { '' }
   $childScript = @"
 `$env:YARO_SELF = '$selfEsc'
 `$bytes = [IO.File]::ReadAllBytes(`$env:YARO_SELF)
 `$h = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash(`$bytes))) -replace '-'
 if (`$h -ne '$($script:SelfHash)') { Write-Host '  [ОШИБКА] Файл скрипта изменился после запуска. Отмена.' -ForegroundColor Red; `$null = Read-Host 'Нажмите Enter...'; exit 2 }
 `$c = ([Text.Encoding]::UTF8.GetString(`$bytes) -split '(?m)^:: __YARO_PS_START__\r?`$', 2)[1]
-& ([scriptblock]::Create(`$c)) -ApplyId '$idEsc' -AdapterGuid '$guidEsc'$noPauseArg
+& ([scriptblock]::Create(`$c)) -ApplyId '$idEsc' -AdapterGuid '$guidEsc'$noPauseArg$fallbackArg
 "@
   $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
   try {

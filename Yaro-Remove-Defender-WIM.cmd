@@ -144,8 +144,11 @@ set "CLEAN_APPS="
 set /p "CLEAN_APPS=Удалить также 40+ встроенных UWP-приложений (Copilot, Teams, Xbox, Clipchamp) офлайн? (Y/N): "
 if defined CLEAN_APPS set "CLEAN_APPS=%CLEAN_APPS:"=%"
 set "REPACK_WIM="
-set /p "REPACK_WIM=Очистить WinSxS (/ResetBase) и перепаковать install.wim (только Pro + сжатие)? (Y/N): "
+set /p "REPACK_WIM=Перепаковать и сжать install.wim (оставить только Pro, без /ResetBase)? (Y/N): "
 if defined REPACK_WIM set "REPACK_WIM=%REPACK_WIM:"=%"
+set "RESET_BASE="
+set /p "RESET_BASE=Очистить WinSxS (/StartComponentCleanup /ResetBase - необратимо фиксирует базу компонентов)? (Y/N): "
+if defined RESET_BASE set "RESET_BASE=%RESET_BASE:"=%"
 
 :: 3. Создание уникальной папки монтирования (никогда не трогает чужие каталоги)
 set "WIM_MOUNTED=0"
@@ -190,7 +193,7 @@ if /i "%CLEAN_APPS%"=="Y" (
     echo.
     echo [2/6] Офлайн-удаление UWP пропущено ^(выбрано N^).
 )
-if /i "%REPACK_WIM%"=="Y" (
+if /i "%RESET_BASE%"=="Y" (
     echo.
     echo [*] Офлайн-очистка WinSxS ^(DISM /StartComponentCleanup /ResetBase^)...
     dism /Image:"%MOUNT_DIR%" /Cleanup-Image /StartComponentCleanup /ResetBase
