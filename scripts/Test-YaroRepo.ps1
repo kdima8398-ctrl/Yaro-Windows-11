@@ -134,6 +134,7 @@ $cmdFiles = @(
   (Join-Path $repo 'Yaro-DNS.cmd'),
   (Join-Path $repo 'Yaro-Remove-Defender-WIM.cmd'),
   (Join-Path $repo 'Yaro-Trace.cmd'),
+  (Join-Path $repo 'Yaro-Minimize-Codex.cmd'),
   (Join-Path $repo 'scripts\Remove-Defender-Live.cmd')
 )
 foreach ($f in $cmdFiles) {
