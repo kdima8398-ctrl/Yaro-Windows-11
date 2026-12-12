@@ -135,6 +135,7 @@ $cmdFiles = @(
   (Join-Path $repo 'Yaro-Remove-Defender-WIM.cmd'),
   (Join-Path $repo 'Yaro-Trace.cmd'),
   (Join-Path $repo 'Yaro-Minimize-Codex.cmd'),
+  (Join-Path $repo 'Yaro-Performance.cmd'),
   (Join-Path $repo 'scripts\Remove-Defender-Live.cmd')
 )
 foreach ($f in $cmdFiles) {
@@ -205,7 +206,7 @@ if ($commonText -notmatch '-bnot\s+0x200' -or $specText -notmatch '-bnot\s+0x200
 if ($specText -notmatch "'DODownloadMode'\s*'99'") {
   $regErr++; Fail "Specialize.ps1 must set Delivery Optimization DODownloadMode = 99 (Simple)"
 }
-foreach ($reqKey in 'DisableOneSettingsDownloads', 'DisableInstallTracing', 'EnableFontProviders', 'EnableWindowsBackup') {
+foreach ($reqKey in 'DisableOneSettingsDownloads', 'DisableInstallTracing', 'EnableFontProviders', 'EnableWindowsBackup', 'DisableGraphRecentItems', 'AllowSearchToUseLocation') {
   if ($specText -notmatch [Regex]::Escape("'$reqKey'")) {
     $regErr++; Fail "Specialize.ps1 is missing required policy $reqKey"
   }
