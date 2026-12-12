@@ -66,7 +66,8 @@ Setup takes around 10–15 minutes and is completely automated.
 1. Download **`autounattend.xml`** from this repository.
 2. Copy it into the **root directory of your USB flash drive** (alongside `boot`, `efi`, and `sources`).
    *(The path must be `E:\autounattend.xml`, not inside any subfolder).*
-3. *(Optional)* Open `autounattend.xml` in Notepad if you wish to adjust your time zone (default: `FLE Standard Time`), local username (default: `User`), or toggle specific tweaks (`Yaro options` block).
+3. The local administrator name is fixed as `User`. Leave account creation in Rufus unchecked and avoid additional answer files. Adjust the time zone and Yaro options in the repository copy before copying it to USB.
+4. From the repository run `powershell.exe -NoProfile -File .\scripts\Test-YaroMedia.ps1 -MediaRoot E:\` with the correct drive letter. This checks the XML hash and common conflicting answer-file paths on the USB. It does not inspect the WIM or other drives.
 
 ### Step 4. (Optional, Recommended) Disable Defender BEFORE setup
 If you want Microsoft Defender permanently disabled without any background services or CPU load (`Specialize.ps1` only sets Defender policies, because Tamper Protection / PPL protect live services on an already booted OS):
@@ -82,11 +83,13 @@ If you want Microsoft Defender permanently disabled without any background servi
    * Carefully choose your target SSD partition, format it if desired, and click "Next".
 4. **Windows handles everything else automatically:**
    * Skips Microsoft account creation, privacy questionnaires, region prompts, and internet checks.
-   * The stock answer file creates a local `User` account with a blank password. Select it at sign-in and immediately set a password in Settings. Automatic sign-in is not configured.
+   * A clean installation creates one local administrator named `User` with a blank password. If prompted, select `User` and press Enter. Persistent automatic sign-in is not configured. Disabled built-in Windows accounts remain.
+   * At first sign-in Yaro checks that the session belongs to the only enabled local account, `User`. A mismatch stops the per-user stage. See `%SystemRoot%\Setup\Scripts\Yaro\LocalAccount.txt`. Existing profiles and passwords are left alone.
+   * **Security.** Anyone with physical access can sign in as administrator. The console restriction on blank passwords remains enabled. `NoConnectedUser=1` prevents adding and linking Microsoft accounts through Windows Settings and can affect single sign-on for apps. To allow linking again, disable **Accounts: Block Microsoft accounts** in Local Security Policy → Local Policies → Security Options. Set a password to restrict physical access.
 
 #### If an earlier name or email appears after restart
 
-1. Remove the USB once installation finishes. Check the user list at the bottom left for `User` or the name chosen in your XML. For a previous account use its sign-in options or [Microsoft sign-in help](https://support.microsoft.com/en-us/windows/security/identity-signin/troubleshoot-problems-signing-in-to-windows).
+1. Remove the USB once installation finishes. Check the user list at the bottom left for `User`. For a previous account use its sign-in options or [Microsoft sign-in help](https://support.microsoft.com/en-us/windows/security/identity-signin/troubleshoot-problems-signing-in-to-windows).
 2. If only the earlier profile appears, hold Shift while choosing **Power → Restart**. If **Use another operating system** is available, choose the new installation. For separate UEFI boot managers, check the firmware boot menu. Keep the existing partitions and boot entries.
 3. After sign-in run `powershell.exe -NoProfile -File .\scripts\YaroBoot.ps1` from the repository. BCD inspection requires administrator rights. This read-only check looks for USB setup markers and compares the current SID with the stock local account. Renamed accounts or removed logs can affect these results.
 4. Check **msconfig → Boot**. Confirm that the correct installation is running before making it the default. If only one installation exists, check the original USB for `autounattend.xml` at its root. The CMD tools are optional. `Yaro-Apply.cmd` modifies the running installation and does not create an account.

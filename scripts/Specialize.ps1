@@ -61,6 +61,12 @@ try {
 }
 "Yaro Specialize.ps1 started $(Get-Date)  Live=$Live"
 
+# Clean USB setup only. Keep the Windows identity local and restrict blank passwords to the console.
+if (-not $Live) {
+  Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'NoConnectedUser' '1'
+  Set-YaroRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Control\Lsa' 'LimitBlankPasswordUse' '1'
+}
+
 if ($Live) {
   try {
     $cpWarn = $null

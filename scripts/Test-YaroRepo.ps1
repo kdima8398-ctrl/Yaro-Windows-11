@@ -248,6 +248,28 @@ foreach ($docName in 'README.md', 'README.ru.md') {
 
 . (Join-Path $repo 'scripts\YaroCommon.ps1')
 $apps = Get-YaroRemoveApps
+$stock = $xml.SelectNodes('/u:unattend/u:settings[@pass="oobeSystem"]/u:component[@name="Microsoft-Windows-Shell-Setup"]/u:UserAccounts/u:LocalAccounts/u:LocalAccount',$ns)
+if ($stock.Count -ne 1 -or $xml.SelectNodes('//u:LocalAccount',$ns).Count -ne 1) {
+  Fail 'Expected one OOBE local account'
+} else {
+  $account = $stock[0]
+  if ($account.GetAttribute('action','http://schemas.microsoft.com/WMIConfig/2002/State') -ne 'add' -or
+      $account.Name -cne 'User' -or $account.DisplayName -cne 'User' -or $account.Group -ne 'Administrators' -or
+      $account.SelectNodes('u:Password/u:Value',$ns).Count -ne 1 -or
+      $account.SelectSingleNode('u:Password/u:Value',$ns).InnerText.Length -ne 0 -or
+      $account.Password.PlainText -ne 'true') { Fail 'Expected User with an explicit blank password' }
+}
+if ($xml.SelectNodes('//u:DomainAccounts | //u:AdministratorPassword',$ns).Count -or
+    $xml.SelectNodes('//u:OOBE/u:HideOnlineAccountScreens[text()="true"]',$ns).Count -ne 1) { Fail 'Unexpected OOBE identity configuration' }
+$checkSid = 'S-1-5-21-1-2-3-1001'
+$local = [pscustomobject]@{Name='User'; PrincipalSource='Local'; Enabled=$true; SID=$checkSid}
+$extra = [pscustomobject]@{Name='Extra'; PrincipalSource='Local'; Enabled=$false; SID='S-1-5-21-1-2-3-1002'}
+if (!(Test-YaroSetupIdentity @($local,$extra) $checkSid)) { Fail 'Valid clean setup rejected' }
+if (Test-YaroSetupIdentity @($local) $extra.SID) { Fail 'Wrong first sign-in accepted' }
+$extra.Enabled=$true
+if (Test-YaroSetupIdentity @($local,$extra) $checkSid) { Fail 'Extra enabled account accepted' }
+$local.PrincipalSource='MicrosoftAccount'
+if (Test-YaroSetupIdentity @($local) $checkSid) { Fail 'Connected identity accepted' }
 if ($apps.Count -lt 40 -or ('Microsoft.XboxGameOverlay' -notin $apps)) {
   $regErr++; Fail "Get-YaroRemoveApps sanity check failed (count=$($apps.Count))"
 }

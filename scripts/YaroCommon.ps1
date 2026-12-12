@@ -36,6 +36,15 @@ $YaroWallpaperPath = Join-Path $env:SystemRoot 'Web\Wallpaper\Yaro\yaro-wallpape
 $script:YaroFailures = 0
 $script:YaroShellChanges = 0
 
+# Verify the identity Windows Setup created. Never reset a password or remove a profile.
+function Test-YaroSetupIdentity([object[]]$Accounts, [string]$CurrentSid) {
+  $active = @($Accounts | Where-Object { $_.Enabled })
+  if ($active.Count -ne 1) { return $false }
+  $u = $active[0]
+  return ($u.Name -ceq 'User' -and [string]$u.PrincipalSource -eq 'Local' -and
+          $CurrentSid -match '^S-1-5-21-(\d+-){3}\d+$' -and [string]$u.SID -eq $CurrentSid)
+}
+
 function Write-YaroFailure([string]$Message) {
   $script:YaroFailures++
   "  FAIL $Message"
