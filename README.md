@@ -82,7 +82,14 @@ If you want Microsoft Defender permanently disabled without any background servi
    * Carefully choose your target SSD partition, format it if desired, and click "Next".
 4. **Windows handles everything else automatically:**
    * Skips Microsoft account creation, privacy questionnaires, region prompts, and internet checks.
-   * Restarts several times and lands directly on your desktop under the local `User` account (empty password by default; set one later in *Settings → Accounts* if desired).
+   * The stock answer file creates a local `User` account with a blank password. Select it at sign-in and immediately set a password in Settings. Automatic sign-in is not configured.
+
+#### If an earlier name or email appears after restart
+
+1. Remove the USB once installation finishes. Check the user list at the bottom left for `User` or the name chosen in your XML. For a previous account use its sign-in options or [Microsoft sign-in help](https://support.microsoft.com/en-us/windows/security/identity-signin/troubleshoot-problems-signing-in-to-windows).
+2. If only the earlier profile appears, hold Shift while choosing **Power → Restart**. If **Use another operating system** is available, choose the new installation. For separate UEFI boot managers, check the firmware boot menu. Keep the existing partitions and boot entries.
+3. After sign-in run `powershell.exe -NoProfile -File .\scripts\YaroBoot.ps1` from the repository. BCD inspection requires administrator rights. This read-only check looks for USB setup markers and compares the current SID with the stock local account. Renamed accounts or removed logs can affect these results.
+4. Check **msconfig → Boot**. Confirm that the correct installation is running before making it the default. If only one installation exists, check the original USB for `autounattend.xml` at its root. The CMD tools are optional. `Yaro-Apply.cmd` modifies the running installation and does not create an account.
 
 ### Step 6. Post-install steps
 1. **Install drivers:** install your chipset, network, and GPU drivers (NVIDIA/AMD/Intel) directly from the manufacturer. Yaro blocks Windows Update from auto-installing generic display drivers to prevent driver collisions.
@@ -109,8 +116,10 @@ If you want Microsoft Defender permanently disabled without any background servi
    # Audit only (no changes)
    .\scripts\YaroPerformance.ps1 -Mode Audit
 
-   # Optional reversible tweaks (e.g., AC EPP = 0, automatic pagefile, 5s multi-boot timeout, Ethernet EEE off, RSS base off CPU 0)
-   .\scripts\YaroPerformance.ps1 -Mode Apply -Feature Power,Pagefile,Explorer,Search,Boot
+   # Optional reversible tweaks (e.g., AC EPP = 0, automatic pagefile, Ethernet EEE off, RSS base off CPU 0)
+   .\scripts\YaroPerformance.ps1 -Mode Apply -Feature Power,Pagefile,Explorer,Search
+   # Preview only. A 5-second timeout requires the current OS to be the verified default.
+   .\scripts\YaroPerformance.ps1 -Mode Apply -Feature Boot -WhatIf
    .\scripts\YaroPerformance.ps1 -Mode Apply -Feature Ethernet,RSS -InterfaceIndex <ifIndex_from_Audit>
 
    # Revert backed-up changes (for example Power only if sustained thermals/noise rise)

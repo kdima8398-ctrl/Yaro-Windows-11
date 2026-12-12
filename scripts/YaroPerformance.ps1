@@ -23,21 +23,7 @@ function Get-YaroEpp([string]$plan){
  if($values.Count -lt 2){throw 'Cannot read EPP'}
  [Convert]::ToInt32(($values[-2].Trim() -split '0x')[-1],16)
 }
-function Get-YaroTimeout {
- $b=@(bcdedit.exe /enum '{bootmgr}' /v)
- if($LASTEXITCODE){throw 'Cannot read BCD (run as Administrator)'}
- $list=$false
- $count=0
- $timeout=$null
- foreach($line in $b){
-  if($line -match '^timeout\s+(\d+)\s*$'){$timeout=[int]$Matches[1]}
-  if($line -match "^displayorder\s+\{$guidPattern\}\s*$"){$list=$true;$count++;continue}
-  if($list -and $line -match "^\s+\{$guidPattern\}\s*$"){$count++;continue}
-  $list=$false
- }
- if($null -eq $timeout -or $count -lt 2){throw 'No recognized multi-boot menu'}
- $timeout
-}
+. (Join-Path $PSScriptRoot 'YaroBoot.ps1')
 function Get-YaroBase($r){
  if(!$r.Enabled -or $r.BaseProcessorGroup -ne 0 -or $r.MaxProcessorGroup -ne 0 -or $r.NumberOfReceiveQueues -lt 2){return}
  $eligible=@($r.RssProcessorArray | Where-Object {$_.ProcessorGroup -eq 0 -and $_.ProcessorNumber -gt 0 -and $_.ProcessorNumber -le $r.MaxProcessorNumber} | Select-Object -ExpandProperty ProcessorNumber | Sort-Object -Unique)
@@ -52,7 +38,7 @@ function Show-YaroAudit {
  Get-CimInstance Win32_ComputerSystem | Format-List AutomaticManagedPagefile
  Get-CimInstance Win32_PageFileUsage | Format-Table Name,AllocatedBaseSize,CurrentUsage
  try{$plan=Get-YaroScheme; "Active plan $plan AC EPP=$(Get-YaroEpp $plan)"}catch{Write-Warning $_}
- try{"Boot menu timeout: $(Get-YaroTimeout) s"}catch{Write-Host "Boot menu timeout: $_"}
+ Show-YaroSignInAudit
  "Explorer DisableGraphRecentItems=$((Get-ItemProperty $explorerPolicy -ErrorAction SilentlyContinue).DisableGraphRecentItems)"
  "Search AllowSearchToUseLocation=$((Get-ItemProperty $searchPolicy -ErrorAction SilentlyContinue).AllowSearchToUseLocation)"
  try{
@@ -162,9 +148,10 @@ function Invoke-YaroOption($option){
   'Boot'{
    try{$bv=Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop}catch{throw 'Cannot verify BitLocker status. BCD preserved.'}
    if($bv.VolumeStatus -ne 'FullyDecrypted' -or $bv.ProtectionStatus -ne 'Off'){throw 'Encrypted or unknown volume. BCD preserved.'}
-   if($Mode -eq 'Apply' -and (Get-YaroTimeout) -lt 5){Write-Host 'Boot timeout already <= 5 s';return}
+   if($Mode -eq 'Apply' -and (Get-YaroTimeout -RequireCurrent) -le 5){Write-Host 'Boot timeout already <= 5 s';return}
    $null=Invoke-YaroChange Boot 5 {Get-YaroTimeout} {
     param($v)
+    if($Mode -eq 'Apply'){$null=Get-YaroTimeout -RequireCurrent}
     bcdedit.exe /timeout ([int]$v) *> $null
     if($LASTEXITCODE){throw 'BCD update failed'}
    }

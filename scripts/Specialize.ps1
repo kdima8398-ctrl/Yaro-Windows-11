@@ -102,7 +102,7 @@ if ($Live) {
 
 # ---------- 2. Windows capabilities (Features on Demand) ----------
 "== Capabilities"
-$Caps = @('Hello.Face*', 'Browser.InternetExplorer*', 'App.StepsRecorder*', 'MathRecognizer*',
+$Caps = @('Browser.InternetExplorer*', 'App.StepsRecorder*', 'MathRecognizer*',
           'Media.WindowsMediaPlayer*', 'Language.Handwriting*', 'Language.Speech*', 'Print.Fax.Scan*',
           'OneCoreUAP.OneSync*', '*Wallpaper*', 'App.Support.QuickAssist*', 'VBSCRIPT*')
 if ($DisableDefender) { $Caps += 'Microsoft.Windows.Sense.Client*' }
@@ -371,7 +371,6 @@ if ($RemoveOneDrive) {
   Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\OneDrive' 'PreventNetworkTrafficPreUserSignIn' '1'
 }
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\WindowsInkWorkspace' 'AllowWindowsInkWorkspace' '0'
-Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\PassportForWork' 'Enabled' '0'
 Set-YaroRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoDriveTypeAutoRun' '255'
 if ($DisableBgApps) {
   Set-YaroRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' 'LetAppsRunInBackground' '2'

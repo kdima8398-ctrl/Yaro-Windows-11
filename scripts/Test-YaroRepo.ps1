@@ -127,6 +127,30 @@ try {
   Fail "autounattend.xml parse error: $($_.Exception.Message)"
 }
 
+# Sign-in regression checks. Synthetic boot data only. Do not write to the real BCD.
+. (Join-Path $repo 'scripts\YaroBoot.ps1')
+$firstId = '{11111111-1111-1111-1111-111111111111}'
+$otherId = '{22222222-2222-2222-2222-222222222222}'
+$menuLines = @("default $firstId","displayorder $firstId","   $otherId","timeout 30")
+$currentLine = "identifier $firstId"
+$good = ConvertFrom-YaroBootMenu $menuLines $currentLine
+if (!$good.CurrentIsSafeDefault -or $good.Timeout -ne 30) { Fail 'Current default OS not recognized' }
+if ((ConvertFrom-YaroBootMenu $menuLines "identifier $otherId").CurrentIsSafeDefault) { Fail 'Other default OS accepted' }
+if ((ConvertFrom-YaroBootMenu $menuLines @()).CurrentIsSafeDefault) { Fail 'Missing current OS accepted' }
+if ((ConvertFrom-YaroBootMenu ($menuLines + "bootsequence $otherId") $currentLine).CurrentIsSafeDefault) { Fail 'Pending boot override accepted' }
+if ((ConvertFrom-YaroBootMenu ($menuLines + "default $otherId") $currentLine).CurrentIsSafeDefault) { Fail 'Ambiguous boot default accepted' }
+$singleRejected = $false
+try { $null = ConvertFrom-YaroBootMenu @("default $firstId","displayorder $firstId","timeout 30") $currentLine }
+catch { $singleRejected = $true }
+if (!$singleRejected) { Fail 'Single boot menu accepted' }
+$setupCode = [IO.File]::ReadAllText((Join-Path $repo 'scripts\Specialize.ps1'))
+if ($setupCode -match 'Hello\.Face\*|PassportForWork') { Fail 'Setup must preserve Windows Hello' }
+$perfCode = [IO.File]::ReadAllText((Join-Path $repo 'scripts\YaroPerformance.ps1'))
+if ($perfCode -notmatch 'Get-YaroTimeout -RequireCurrent') { Fail 'Missing default OS guard' }
+if ($xml.SelectNodes('//u:AutoLogon',$ns).Count -ne 0) { Fail 'Unexpected automatic sign-in configuration' }
+$localNames = $xml.SelectNodes('//u:UserAccounts/u:LocalAccounts/u:LocalAccount/u:Name',$ns)
+if ($localNames.Count -ne 1 -or $localNames[0].InnerText -ne 'User') { Fail 'Stock answer file must have exactly one local User' }
+
 Write-Host '== 3. Batch (.cmd) safety checks' -ForegroundColor Cyan
 $cmdErr = 0
 $cmdFiles = @(
